@@ -78,23 +78,9 @@
 #endif
 #include SDL_LIBRETRO_MENU_NUKLEAR_GAMEPAD_H
 
-// The file browser enumerates directories through nuklear_console's SDL3
-// backend, selected automatically since SDL is included first.
-#ifndef SDL_LIBRETRO_MENU_NO_NK_IMPLEMENTATION
-#define NK_CONSOLE_IMPLEMENTATION
-#endif
-// Load Game opens the OS file dialog, which nuklear_console enables with SDL3.
-// It falls back to its own file browser when a gamepad activates Load Game,
-// or the dialog can't open. Define NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG to
-// always use the file browser.
-#ifndef SDL_LIBRETRO_MENU_NUKLEAR_CONSOLE_H
-#define SDL_LIBRETRO_MENU_NUKLEAR_CONSOLE_H "nuklear_console.h"
-#endif
-#include SDL_LIBRETRO_MENU_NUKLEAR_CONSOLE_H
-#include "nuklear_console_sdl.h"
-
 // The theme colors come from nuklear_tinted, compiling in only the tinted-c
-// schemes the menu offers.
+// schemes the menu offers. It comes before nuklear_console, which then adds
+// its theme widget, nk_console_theme().
 #ifdef SDL_LIBRETRO_ENABLE_MENU_THEMES
 #ifndef SDL_LIBRETRO_MENU_NO_NK_IMPLEMENTATION
 #define NK_TINTED_IMPLEMENTATION
@@ -109,7 +95,25 @@
 #include "base16-catppuccin-frappe.h"
 #include "base16-catppuccin-macchiato.h"
 #include "base16-dracula.h"
+#ifndef NK_CONSOLE_THEME_DEFAULT_LABEL
+#define NK_CONSOLE_THEME_DEFAULT_LABEL "Dark"
 #endif
+#endif
+
+// The file browser enumerates directories through nuklear_console's SDL3
+// backend, selected automatically since SDL is included first.
+#ifndef SDL_LIBRETRO_MENU_NO_NK_IMPLEMENTATION
+#define NK_CONSOLE_IMPLEMENTATION
+#endif
+// Load Game opens the OS file dialog, which nuklear_console enables with SDL3.
+// It falls back to its own file browser when a gamepad activates Load Game,
+// or the dialog can't open. Define NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG to
+// always use the file browser.
+#ifndef SDL_LIBRETRO_MENU_NUKLEAR_CONSOLE_H
+#define SDL_LIBRETRO_MENU_NUKLEAR_CONSOLE_H "nuklear_console.h"
+#endif
+#include SDL_LIBRETRO_MENU_NUKLEAR_CONSOLE_H
+#include "nuklear_console_sdl.h"
 
 #ifndef SDL_LIBRETRO_MENU_TOGGLE_KEY
 /**
@@ -153,29 +157,30 @@
 #endif
 #endif
 
+#ifdef SDL_LIBRETRO_ENABLE_MENU_THEMES
 /**
  * @internal
- * The style names, separated by a |, in SDL_LibretroMenuStyle order.
+ * The tinted-c scheme backing each built-in style, in SDL_LibretroMenuStyle
+ * order, where NULL is the Nuklear default.
  */
-#define SDL_LIBRETRO_MENU_STYLE_NAMES "Mocha|Latte|Frappe|Macchiato|Dracula|Dark"
+static const tinted_scheme* const SDL_Libretro_menuSchemes[SDL_LIBRETRO_MENU_STYLE_COUNT] = {
+    &base16_catppuccin_mocha,
+    &base16_catppuccin_latte,
+    &base16_catppuccin_frappe,
+    &base16_catppuccin_macchiato,
+    &base16_dracula,
+    NULL, // SDL_LIBRETRO_MENU_STYLE_DARK is the Nuklear default.
+};
 
-#ifdef SDL_LIBRETRO_ENABLE_MENU_THEMES
 /**
  * @internal
  * The tinted-c scheme backing a built-in style, or NULL for the Nuklear
  * default.
  */
 static const tinted_scheme* SDL_Libretro_MenuGetScheme(SDL_LibretroMenuStyle style) {
-    static const tinted_scheme* const schemes[SDL_LIBRETRO_MENU_STYLE_COUNT] = {
-        &base16_catppuccin_mocha,
-        &base16_catppuccin_latte,
-        &base16_catppuccin_frappe,
-        &base16_catppuccin_macchiato,
-        &base16_dracula,
-        NULL, // SDL_LIBRETRO_MENU_STYLE_DARK is the Nuklear default.
-    };
-    return ((int)style >= 0 && style < SDL_LIBRETRO_MENU_STYLE_COUNT) ? schemes[style] : NULL;
+    return ((int)style >= 0 && style < SDL_LIBRETRO_MENU_STYLE_COUNT) ? SDL_Libretro_menuSchemes[style] : NULL;
 }
+
 #endif
 
 /**
@@ -2579,6 +2584,19 @@ static void SDL_Libretro_MenuUIScaleChanged(nk_console* widget, void* user_data)
     menu->settingsDirty = true;
 }
 
+#ifdef SDL_LIBRETRO_ENABLE_MENU_THEMES
+/**
+ * @internal
+ * Keep the menu translucent over the game, once a scheme has been applied.
+ */
+static void SDL_Libretro_MenuKeepTranslucent(SDL_LibretroMenu* menu) {
+    if (SDL_Libretro_MenuGetScheme(menu->style) != NULL) {
+        menu->ctx->style.window.background.a = 235;
+        menu->ctx->style.window.fixed_background.data.color.a = 235;
+    }
+}
+#endif
+
 /**
  * Applies a color theme to the menu.
  *
@@ -2607,15 +2625,15 @@ bool SDL_Libretro_SetMenuStyle(SDL_LibretroMenu* menu, SDL_LibretroMenuStyle sty
     const tinted_scheme* scheme = SDL_Libretro_MenuGetScheme(style);
     if (scheme != NULL) {
         nuklear_tinted_set_scheme(menu->ctx, scheme);
-        // Keep the menu translucent over the game.
-        menu->ctx->style.window.background.a = 235;
-        menu->ctx->style.window.fixed_background.data.color.a = 235;
     }
 #endif
 
     menu->style = style;
     menu->styleIndex = (int)style;
     menu->settingsDirty = true;
+#ifdef SDL_LIBRETRO_ENABLE_MENU_THEMES
+    SDL_Libretro_MenuKeepTranslucent(menu);
+#endif
     return true;
 }
 
@@ -2764,11 +2782,15 @@ bool SDL_Libretro_GetMenuHotkeysEnabled(const SDL_LibretroMenu* menu) {
 #ifdef SDL_LIBRETRO_ENABLE_MENU_THEMES
 /**
  * @internal
+ * The Theme widget has applied the chosen scheme, so keep the menu translucent
+ * and save the choice.
  */
 static void SDL_Libretro_MenuStyleChanged(nk_console* widget, void* user_data) {
     (void)widget;
     SDL_LibretroMenu* menu = (SDL_LibretroMenu*)user_data;
-    SDL_Libretro_SetMenuStyle(menu, (SDL_LibretroMenuStyle)menu->styleIndex);
+    menu->style = (SDL_LibretroMenuStyle)menu->styleIndex;
+    menu->settingsDirty = true;
+    SDL_Libretro_MenuKeepTranslucent(menu);
 }
 #endif
 
@@ -2939,7 +2961,13 @@ static void SDL_Libretro_MenuBuildSettings(SDL_LibretroMenu* menu) {
         SDL_Libretro_MenuOnChanged(nk_console_combobox(audioVideo, "Fit Mode", "Aspect|Integer|Stretch", '|', &menu->fitModeIndex), &SDL_Libretro_MenuFitModeChanged, menu),
         "Aspect keeps the ratio; Integer locks whole-number scales; Stretch fills the window");
 #ifdef SDL_LIBRETRO_ENABLE_MENU_THEMES
-    SDL_Libretro_MenuOnChanged(nk_console_combobox(audioVideo, "Theme", SDL_LIBRETRO_MENU_STYLE_NAMES, '|', &menu->styleIndex), &SDL_Libretro_MenuStyleChanged, menu);
+    // The widget applies the saved style again as it's created, so keep the
+    // menu translucent after it.
+    nk_console* theme = nk_console_theme(audioVideo, "Theme", SDL_Libretro_menuSchemes, SDL_LIBRETRO_MENU_STYLE_COUNT, &menu->styleIndex);
+    if (theme != NULL) {
+        SDL_Libretro_MenuOnChanged(theme, &SDL_Libretro_MenuStyleChanged, menu);
+        SDL_Libretro_MenuKeepTranslucent(menu);
+    }
 #endif
     nk_console_set_tooltip(
         SDL_Libretro_MenuOnChanged(nk_console_combobox(audioVideo, "UI Scale", "Auto|1x|2x|3x|4x", '|', &menu->uiScaleIndex), &SDL_Libretro_MenuUIScaleChanged, menu),
