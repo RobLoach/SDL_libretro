@@ -29,6 +29,39 @@ static int SDLCALL test_CreateDestroy(void *arg) {
     SDLTest_AssertCheck(lr->core.speed == 1.0f, "Default speed is 1.0");
     SDLTest_AssertCheck(SDL_Libretro_GetSaveDirectory(lr) == NULL, "No save directory on a fresh context");
     SDLTest_AssertCheck(SDL_Libretro_GetSystemDirectory(lr) == NULL, "No system directory on a fresh context");
+    SDLTest_AssertCheck(SDL_Libretro_GetCoreAssetsDirectory(lr) == NULL, "No core assets directory on a fresh context");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetUsername(lr), "SDL_libretro") == 0, "Default username is SDL_libretro");
+    SDLTest_AssertCheck(SDL_Libretro_GetVersion() == SDL_LIBRETRO_VERSION, "GetVersion matches SDL_LIBRETRO_VERSION");
+    SDLTest_AssertCheck(SDL_VERSIONNUM_MAJOR(SDL_Libretro_GetVersion()) == SDL_LIBRETRO_MAJOR_VERSION
+        && SDL_VERSIONNUM_MINOR(SDL_Libretro_GetVersion()) == SDL_LIBRETRO_MINOR_VERSION
+        && SDL_VERSIONNUM_MICRO(SDL_Libretro_GetVersion()) == SDL_LIBRETRO_MICRO_VERSION, "GetVersion unpacks to the version macros");
+
+    // Fit mode round trip; out-of-range modes are rejected and leave it as is.
+    SDLTest_AssertCheck(SDL_Libretro_GetFitMode(lr) == SDL_LIBRETRO_FIT_ASPECT, "Fit mode defaults to Aspect");
+    SDLTest_AssertCheck(SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_STRETCH) == true, "SetFitMode(Stretch) true");
+    SDLTest_AssertCheck(SDL_Libretro_GetFitMode(lr) == SDL_LIBRETRO_FIT_STRETCH, "GetFitMode reports Stretch");
+    SDLTest_AssertCheck(SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_INTEGER) == true, "SetFitMode(Integer) true");
+    SDLTest_AssertCheck(SDL_Libretro_GetFitMode(lr) == SDL_LIBRETRO_FIT_INTEGER, "GetFitMode reports Integer");
+    SDLTest_AssertCheck(SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_COUNT) == false, "SetFitMode rejects Count");
+    SDLTest_AssertCheck(SDL_Libretro_SetFitMode(lr, (SDL_LibretroFitMode)-1) == false, "SetFitMode rejects -1");
+    SDLTest_AssertCheck(SDL_Libretro_GetFitMode(lr) == SDL_LIBRETRO_FIT_INTEGER, "Rejected fit modes keep Integer");
+    SDLTest_AssertCheck(SDL_Libretro_SetFitMode(NULL, SDL_LIBRETRO_FIT_STRETCH) == false, "SetFitMode(NULL) false");
+
+    // Log level round trip; Critical maps to Error, and anything below Info to Debug.
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(lr) == SDL_LOG_PRIORITY_DEBUG, "Log level defaults to Debug");
+    SDL_Libretro_SetLogLevel(lr, SDL_LOG_PRIORITY_INFO);
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(lr) == SDL_LOG_PRIORITY_INFO, "Log level Info round trips");
+    SDL_Libretro_SetLogLevel(lr, SDL_LOG_PRIORITY_WARN);
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(lr) == SDL_LOG_PRIORITY_WARN, "Log level Warn round trips");
+    SDL_Libretro_SetLogLevel(lr, SDL_LOG_PRIORITY_ERROR);
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(lr) == SDL_LOG_PRIORITY_ERROR, "Log level Error round trips");
+    SDL_Libretro_SetLogLevel(lr, SDL_LOG_PRIORITY_CRITICAL);
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(lr) == SDL_LOG_PRIORITY_ERROR, "Log level Critical reports Error");
+    SDL_Libretro_SetLogLevel(lr, SDL_LOG_PRIORITY_VERBOSE);
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(lr) == SDL_LOG_PRIORITY_DEBUG, "Log level Verbose reports Debug");
+    SDL_Libretro_SetLogLevel(lr, SDL_LOG_PRIORITY_INVALID);
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(lr) == SDL_LOG_PRIORITY_DEBUG, "Log level Invalid reports Debug");
+    SDL_Libretro_SetLogLevel(NULL, SDL_LOG_PRIORITY_ERROR);
 
     // Default Keyboard Mappings
     SDLTest_AssertCheck(lr->keyboardPlayer1[RETRO_DEVICE_ID_JOYPAD_B] == SDL_SCANCODE_Z, "B mapped to Z");
@@ -122,6 +155,13 @@ static int SDLCALL test_NullSafety(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetOptionCount(NULL) == 0, "GetOptionCount(NULL) 0");
     SDLTest_AssertCheck(SDL_Libretro_GetOption(NULL, "foo") == NULL, "GetOption(NULL) NULL");
     SDLTest_AssertCheck(SDL_Libretro_GetOptionByIndex(NULL, 0) == NULL, "GetOptionByIndex(NULL) NULL");
+    SDLTest_AssertCheck(SDL_Libretro_GetCoreDirectory(NULL) == NULL, "GetCoreDirectory(NULL) NULL");
+    SDLTest_AssertCheck(SDL_Libretro_GetCoreAssetsDirectory(NULL) == NULL, "GetCoreAssetsDirectory(NULL) NULL");
+    SDLTest_AssertCheck(SDL_Libretro_GetUsername(NULL) == NULL, "GetUsername(NULL) NULL");
+    SDLTest_AssertCheck(SDL_Libretro_GetFitMode(NULL) == SDL_LIBRETRO_FIT_ASPECT, "GetFitMode(NULL) Aspect");
+    SDLTest_AssertCheck(SDL_Libretro_GetLogLevel(NULL) == SDL_LOG_PRIORITY_INVALID, "GetLogLevel(NULL) Invalid");
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindRemaining(NULL) == 0.0, "GetRewindRemaining(NULL) 0.0");
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryUsage(NULL) == 0, "GetRewindMemoryUsage(NULL) 0");
 
     return TEST_COMPLETED;
 }
@@ -135,6 +175,7 @@ static int SDLCALL test_DirectorySetters(void *arg) {
     SDL_CreateDirectory("/tmp/sdl_libretro_cores");
     SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, "/tmp/sdl_libretro_cores") == true, "SetCoreDirectory returns true");
     SDLTest_AssertCheck(SDL_strcmp(lr->coreDirectory, "/tmp/sdl_libretro_cores") == 0, "CoreDirectory stored correctly");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreDirectory(lr), "/tmp/sdl_libretro_cores") == 0, "GetCoreDirectory returns it");
     SDL_RemovePath("/tmp/sdl_libretro_cores");
     SDL_IOStream* notDir = SDL_IOFromFile("/tmp/sdl_libretro_cores_file", "wb");
     if (notDir) SDL_CloseIO(notDir);
@@ -161,8 +202,15 @@ static int SDLCALL test_DirectorySetters(void *arg) {
         "NULL resets the system directory to '<pref>/system': '%s'", lr->systemDirectory);
     SDLTest_AssertCheck(SDL_Libretro_SetCoreAssetsDirectory(lr, "/tmp/assets") == true, "SetCoreAssetsDirectory returns true");
     SDLTest_AssertCheck(SDL_strcmp(lr->coreAssetsDirectory, "/tmp/assets") == 0, "CoreAssetsDirectory stored correctly");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreAssetsDirectory(lr), "/tmp/assets") == 0, "GetCoreAssetsDirectory returns it");
+    SDLTest_AssertCheck(SDL_Libretro_SetCoreAssetsDirectory(lr, "") == true && SDL_Libretro_GetCoreAssetsDirectory(lr) == NULL,
+        "Empty path clears the core assets directory");
+    SDL_Libretro_SetCoreAssetsDirectory(lr, "/tmp/assets");
+    SDLTest_AssertCheck(SDL_Libretro_SetCoreAssetsDirectory(lr, NULL) == true && SDL_Libretro_GetCoreAssetsDirectory(lr) == NULL,
+        "NULL path clears the core assets directory");
     SDLTest_AssertCheck(SDL_Libretro_SetUsername(lr, "TestUser") == true, "SetUsername returns true");
     SDLTest_AssertCheck(SDL_strcmp(lr->username, "TestUser") == 0, "Username stored correctly");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetUsername(lr), "TestUser") == 0, "GetUsername returns it");
 
     SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(NULL, "/tmp") == false, "SetCoreDirectory(NULL) false");
     SDLTest_AssertCheck(SDL_Libretro_SetSaveDirectory(NULL, "/tmp") == false, "SetSaveDirectory(NULL) false");
@@ -172,12 +220,14 @@ static int SDLCALL test_DirectorySetters(void *arg) {
 
     SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, "") == true, "SetCoreDirectory(empty path) true");
     SDLTest_AssertCheck(SDL_strcmp(lr->coreDirectory, "") == 0, "Empty path clears the core directory");
+    SDLTest_AssertCheck(SDL_Libretro_GetCoreDirectory(lr) == NULL, "GetCoreDirectory NULL once cleared");
     SDL_Libretro_SetCoreDirectory(lr, NULL);
     size_t coreDirLen = SDL_strlen(lr->coreDirectory);
     SDLTest_AssertCheck(coreDirLen >= 5 && SDL_strcmp(lr->coreDirectory + coreDirLen - 5, "cores") == 0,
         "NULL path selects the default '<base>cores': '%s'", lr->coreDirectory);
     SDLTest_AssertCheck(SDL_Libretro_SetUsername(lr, NULL) == true, "SetUsername(NULL path) true");
     SDLTest_AssertCheck(SDL_strcmp(lr->username, "") == 0, "NULL username stores empty string");
+    SDLTest_AssertCheck(SDL_Libretro_GetUsername(lr) != NULL && SDL_Libretro_GetUsername(lr)[0] == '\0', "GetUsername returns an empty name");
 
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
@@ -1225,9 +1275,11 @@ static int SDLCALL test_Rewind(void *arg) {
     SDLTest_AssertCheck(lr->rewindCapacity == 600, "Rewind capacity stored");
     SDLTest_AssertCheck(lr->rewindCaptureInterval == 2, "Rewind capture interval stored");
     SDLTest_AssertCheck(lr->rewindReference == NULL, "Buffer not allocated without core");
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindRemaining(lr) == 0.0, "No rewind time without a core");
 
     SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, false, 0, 0) == true, "Disable rewind");
     SDLTest_AssertCheck(lr->rewindEnabled == false, "Rewind disabled");
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryUsage(lr) == 0, "No rewind memory while disabled");
 
     SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(NULL, true, 100, 1) == false, "SetRewindEnabled(NULL) false");
 
@@ -1328,14 +1380,25 @@ static int SDLCALL test_RewindBuffer(void *arg) {
         SDL_Libretro_RewindCapture(lr);
     }
     SDLTest_AssertCheck(lr->rewindCount == 3, "Three deltas captured");
+    // Three captures one frame apart at 60fps.
+    SDLTest_AssertCheck(SDL_fabs(SDL_Libretro_GetRewindRemaining(lr) - 3.0 / 60.0) < 0.0001,
+        "GetRewindRemaining is 3 frames, got %f", SDL_Libretro_GetRewindRemaining(lr));
+    size_t fixedUsage = 2 * sizeof(g_rewindState) + 16 * sizeof(SDL_LibretroRewindDelta);
+    size_t fullUsage = SDL_Libretro_GetRewindMemoryUsage(lr);
+    SDLTest_AssertCheck(fullUsage > fixedUsage, "GetRewindMemoryUsage counts the history, got %zu", fullUsage);
 
     SDL_Libretro_RewindStep(lr);
     SDLTest_AssertCheck(g_rewindState[0] == 2, "Step back restores the previous state");
     SDL_Libretro_RewindStep(lr);
     SDLTest_AssertCheck(g_rewindState[0] == 1, "Step back again restores the earlier state");
+    SDLTest_AssertCheck(SDL_fabs(SDL_Libretro_GetRewindRemaining(lr) - 1.0 / 60.0) < 0.0001,
+        "GetRewindRemaining shrinks as it steps back");
 
     SDL_Libretro_ClearRewind(lr);
     SDLTest_AssertCheck(lr->rewindCount == 0, "ClearRewind empties the buffer");
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindRemaining(lr) == 0.0, "No rewind time once cleared");
+    size_t clearedUsage = SDL_Libretro_GetRewindMemoryUsage(lr);
+    SDLTest_AssertCheck(clearedUsage >= fixedUsage && clearedUsage < fullUsage, "Clearing drops the history but keeps the fixed buffers");
 
     // Duration-based budget: 1s at 60fps, interval 1, 32-byte state = 60 snapshots.
     SDLTest_AssertCheck(SDL_Libretro_SetRewindMemoryDuration(lr, 1.0) == true, "Set rewind budget by duration");
@@ -1634,6 +1697,7 @@ static int SDLCALL test_SaveConfig(void *arg) {
     lr = SDL_Libretro_Create();
     SDL_Libretro_InitConfigFile(lr, cfg);
     SDL_Libretro_SetVolume(lr, 0.25f);
+    SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_STRETCH);
     SDLTest_AssertCheck(SDL_Libretro_SaveConfig(lr) == true, "SaveConfig writes the file");
     SDLTest_AssertCheck(SDL_Libretro_SaveConfig(lr) == true, "SaveConfig can be called again");
 
@@ -1641,6 +1705,7 @@ static int SDLCALL test_SaveConfig(void *arg) {
     SDL_Libretro* lr2 = SDL_Libretro_Create();
     SDLTest_AssertCheck(SDL_Libretro_InitConfigFile(lr2, cfg) == true, "Saved config loads");
     SDLTest_AssertCheck(SDL_fabsf(SDL_Libretro_GetVolume(lr2) - 0.25f) < 0.001f, "Volume saved before Destroy");
+    SDLTest_AssertCheck(SDL_Libretro_GetFitMode(lr2) == SDL_LIBRETRO_FIT_STRETCH, "Fit mode saved before Destroy");
     SDL_Libretro_Destroy(lr2);
 
 #if defined(TEST_CORE_PATH) && defined(TEST_CONTENT_PATH)
@@ -1659,6 +1724,60 @@ static int SDLCALL test_SaveConfig(void *arg) {
     SDL_Libretro_Destroy(lr);
 
     SDL_RemovePath(cfg);
+    return TEST_COMPLETED;
+}
+
+/* SDL_Libretro_InitConfig() puts the config in the pref path, which is
+   pointed at a scratch directory so the user's real config is never touched. */
+static int SDLCALL test_InitConfig(void *arg) {
+    (void)arg;
+    SDLTest_AssertCheck(SDL_Libretro_InitConfig(NULL, "SDL_libretro_test", "initconfig") == false, "InitConfig(NULL) false");
+
+#ifdef SDL_PLATFORM_LINUX
+    char scratch[1024], expected[1024];
+    SDL_snprintf(scratch, sizeof(scratch), "%sinit_config_test", SDL_GetBasePath());
+    SDL_Libretro_RemoveTree(scratch);
+    SDL_Environment* env = SDL_GetEnvironment();
+    const char* oldValue = SDL_GetEnvironmentVariable(env, "XDG_DATA_HOME");
+    char* oldXdg = oldValue ? SDL_strdup(oldValue) : NULL;
+    SDL_SetEnvironmentVariable(env, "XDG_DATA_HOME", scratch, true);
+
+    char* pref = SDL_GetPrefPath("SDL_libretro_test", "initconfig");
+    bool isolated = pref && SDL_strncmp(pref, scratch, SDL_strlen(scratch)) == 0;
+    SDLTest_AssertCheck(isolated, "Pref path is in the scratch directory, got '%s'", pref ? pref : "(null)");
+    if (isolated) {
+        SDL_snprintf(expected, sizeof(expected), "%sinitconfig.cfg", pref);
+        SDL_Libretro* lr = SDL_Libretro_Create();
+        SDLTest_AssertCheck(SDL_Libretro_InitConfig(lr, "SDL_libretro_test", "initconfig") == true, "InitConfig succeeds");
+        SDLTest_AssertCheck(lr->iniFile && SDL_strcmp(lr->iniFile, expected) == 0, "Config is '<pref><app>.cfg', got '%s'", lr->iniFile ? lr->iniFile : "(null)");
+        SDL_Libretro_SetVolume(lr, 0.5f);
+        SDLTest_AssertCheck(SDL_Libretro_SaveConfig(lr) == true, "SaveConfig writes the pref config");
+        SDL_Libretro_Destroy(lr);
+        SDLTest_AssertCheck(SDL_GetPathInfo(expected, NULL) == true, "Config file written to the pref path");
+
+        lr = SDL_Libretro_Create();
+        SDLTest_AssertCheck(SDL_Libretro_InitConfig(lr, "SDL_libretro_test", "initconfig") == true, "InitConfig loads the saved config");
+        SDLTest_AssertCheck(SDL_fabsf(SDL_Libretro_GetVolume(lr) - 0.5f) < 0.001f, "Volume loaded from the pref config");
+        SDL_Libretro_Destroy(lr);
+
+        // NULL or empty names fall back to SDL_libretro.
+        SDL_snprintf(expected, sizeof(expected), "%s/SDL_libretro/SDL_libretro/SDL_libretro.cfg", scratch);
+        lr = SDL_Libretro_Create();
+        SDLTest_AssertCheck(SDL_Libretro_InitConfig(lr, NULL, "") == true, "InitConfig with default names succeeds");
+        SDLTest_AssertCheck(lr->iniFile && SDL_strcmp(lr->iniFile, expected) == 0, "Default config is '%s', got '%s'", expected, lr->iniFile ? lr->iniFile : "(null)");
+        SDL_Libretro_Destroy(lr);
+    }
+    SDL_free(pref);
+
+    if (oldXdg) {
+        SDL_SetEnvironmentVariable(env, "XDG_DATA_HOME", oldXdg, true);
+        SDL_free(oldXdg);
+    }
+    else {
+        SDL_UnsetEnvironmentVariable(env, "XDG_DATA_HOME");
+    }
+    SDL_Libretro_RemoveTree(scratch);
+#endif
     return TEST_COMPLETED;
 }
 
@@ -3048,6 +3167,14 @@ static int SDLCALL test_Memory(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_SetMemoryData(NULL, RETRO_MEMORY_SAVE_RAM, "x", 1) == false, "SetMemoryData(NULL) false");
     SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapCount(NULL) == 0, "GetMemoryMapCount(NULL) 0");
     SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapDescriptor(NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == false, "GetMemoryMapDescriptor(NULL) false");
+    SDL_IOStream* nullIO = SDL_IOFromDynamicMem();
+    SDLTest_AssertCheck(SDL_Libretro_SaveMemory_IO(NULL, RETRO_MEMORY_SAVE_RAM, nullIO, false) == false, "SaveMemory_IO(NULL) false");
+    SDLTest_AssertCheck(SDL_Libretro_LoadMemory_IO(NULL, RETRO_MEMORY_SAVE_RAM, nullIO, false) == false, "LoadMemory_IO(NULL) false");
+    SDLTest_AssertCheck(SDL_Libretro_SaveSRAM_IO(NULL, nullIO, false) == false, "SaveSRAM_IO(NULL) false");
+    SDLTest_AssertCheck(SDL_Libretro_LoadSRAM_IO(NULL, nullIO, false) == false, "LoadSRAM_IO(NULL) false");
+    SDLTest_AssertCheck(SDL_GetIOSize(nullIO) == 0, "Nothing written without a context");
+    // closeio closes the stream even when the call fails.
+    SDLTest_AssertCheck(SDL_Libretro_SaveSRAM_IO(NULL, nullIO, true) == false, "SaveSRAM_IO(NULL) closes the stream");
 
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     SDL_Init(SDL_INIT_VIDEO);
@@ -3097,6 +3224,42 @@ static int SDLCALL test_Memory(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_LoadSRAM(lr, "test_sram.srm") == true, "LoadSRAM true");
     SDLTest_AssertCheck(SDL_memcmp(mem, pattern, 64) == 0, "LoadSRAM restores saved bytes");
 
+    // Stream round-trips through the _IO variants.
+    SDL_IOStream* io = SDL_IOFromDynamicMem();
+    SDLTest_AssertCheck(SDL_Libretro_SaveMemory_IO(lr, RETRO_MEMORY_SAVE_RAM, io, false) == true, "SaveMemory_IO(SAVE_RAM) true");
+    SDLTest_AssertCheck(SDL_GetIOSize(io) == 64, "SaveMemory_IO wrote 64 bytes");
+    SDL_memset(mem, 0, 64);
+    SDL_SeekIO(io, 0, SDL_IO_SEEK_SET);
+    SDLTest_AssertCheck(SDL_Libretro_LoadMemory_IO(lr, RETRO_MEMORY_SAVE_RAM, io, true) == true, "LoadMemory_IO(SAVE_RAM) true");
+    SDLTest_AssertCheck(SDL_memcmp(mem, pattern, 64) == 0, "LoadMemory_IO restores saved bytes");
+
+    io = SDL_IOFromDynamicMem();
+    SDLTest_AssertCheck(SDL_Libretro_SaveSRAM_IO(lr, io, false) == true, "SaveSRAM_IO true");
+    SDLTest_AssertCheck(SDL_GetIOSize(io) == 64, "SaveSRAM_IO wrote 64 bytes");
+    SDL_memset(mem, 0, 64);
+    SDL_SeekIO(io, 0, SDL_IO_SEEK_SET);
+    SDLTest_AssertCheck(SDL_Libretro_LoadSRAM_IO(lr, io, true) == true, "LoadSRAM_IO true");
+    SDLTest_AssertCheck(SDL_memcmp(mem, pattern, 64) == 0, "LoadSRAM_IO restores saved bytes");
+
+    // A shorter stream only overwrites the bytes it has.
+    SDLTest_AssertCheck(SDL_Libretro_LoadSRAM_IO(lr, SDL_IOFromConstMem("ABCD", 4), true) == true, "LoadSRAM_IO with a short stream true");
+    SDLTest_AssertCheck(SDL_memcmp(mem, "ABCD", 4) == 0 && SDL_memcmp((Uint8*)mem + 4, pattern + 4, 60) == 0,
+        "Short stream loads only the overlapping bytes");
+
+    // Unavailable type: save writes nothing and succeeds, load fails.
+    io = SDL_IOFromDynamicMem();
+    SDLTest_AssertCheck(SDL_Libretro_SaveMemory_IO(lr, RETRO_MEMORY_VIDEO_RAM, io, false) == true, "SaveMemory_IO(VIDEO_RAM) true");
+    SDLTest_AssertCheck(SDL_GetIOSize(io) == 0, "SaveMemory_IO(VIDEO_RAM) wrote nothing");
+    SDLTest_AssertCheck(SDL_Libretro_LoadMemory_IO(lr, RETRO_MEMORY_VIDEO_RAM, SDL_IOFromConstMem(pattern, 64), true) == false,
+        "LoadMemory_IO(VIDEO_RAM) false");
+
+    // NULL streams are rejected.
+    SDLTest_AssertCheck(SDL_Libretro_SaveMemory_IO(lr, RETRO_MEMORY_SAVE_RAM, NULL, true) == false, "SaveMemory_IO(NULL stream) false");
+    SDLTest_AssertCheck(SDL_Libretro_LoadMemory_IO(lr, RETRO_MEMORY_SAVE_RAM, NULL, true) == false, "LoadMemory_IO(NULL stream) false");
+    SDLTest_AssertCheck(SDL_Libretro_SaveSRAM_IO(lr, NULL, true) == false, "SaveSRAM_IO(NULL stream) false");
+    SDLTest_AssertCheck(SDL_Libretro_LoadSRAM_IO(lr, NULL, true) == false, "LoadSRAM_IO(NULL stream) false");
+    SDL_CloseIO(io);
+
     // Memory map descriptors.
     SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapCount(lr) == 1, "GetMemoryMapCount 1");
     Uint64 flags = 0; void* ptr = NULL; size_t off = 9, start = 9, sel = 9, dis = 9, len = 0; const char* as = NULL;
@@ -3122,6 +3285,11 @@ static int SDLCALL test_Memory(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapCount(lr) == 0, "GetMemoryMapCount 0 after UnloadGame");
     SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapDescriptor(lr, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == false, "GetMemoryMapDescriptor false after UnloadGame");
     SDLTest_AssertCheck(SDL_Libretro_GetMapAddress(lr, 0, NULL) == NULL, "MapAddress NULL after UnloadGame");
+    io = SDL_IOFromDynamicMem();
+    SDLTest_AssertCheck(SDL_Libretro_SaveSRAM_IO(lr, io, false) == false, "SaveSRAM_IO false without a game");
+    SDLTest_AssertCheck(SDL_GetIOSize(io) == 0, "Nothing written without a game");
+    SDL_CloseIO(io);
+    SDLTest_AssertCheck(SDL_Libretro_LoadSRAM_IO(lr, SDL_IOFromConstMem(pattern, 64), true) == false, "LoadSRAM_IO false without a game");
 
     // Reloading the game republishes a fresh map.
     SDL_Libretro_LoadGame(lr, NULL);
@@ -3689,6 +3857,17 @@ static int SDLCALL test_DiskImageIO(void *arg) {
 #endif
 }
 
+// A core that only offers the original disk interface, without labels or an initial disk.
+static unsigned test_legacyDiskIndex = 0;
+static bool test_legacyDiskEjected = false;
+static bool RETRO_CALLCONV test_LegacyDiskSetEject(bool ejected) { test_legacyDiskEjected = ejected; return true; }
+static bool RETRO_CALLCONV test_LegacyDiskGetEject(void) { return test_legacyDiskEjected; }
+static unsigned RETRO_CALLCONV test_LegacyDiskGetIndex(void) { return test_legacyDiskIndex; }
+static bool RETRO_CALLCONV test_LegacyDiskSetIndex(unsigned index) { test_legacyDiskIndex = index; return true; }
+static unsigned RETRO_CALLCONV test_LegacyDiskGetCount(void) { return 3; }
+static bool RETRO_CALLCONV test_LegacyDiskReplace(unsigned index, const struct retro_game_info* info) { (void)index; (void)info; return true; }
+static bool RETRO_CALLCONV test_LegacyDiskAdd(void) { return true; }
+
 static int SDLCALL test_DiskControl(void *arg) {
     (void)arg;
     SDL_Libretro* lr = SDL_Libretro_Create();
@@ -3708,14 +3887,39 @@ static int SDLCALL test_DiskControl(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_InsertDisk(NULL) == false, "InsertDisk(NULL) false");
     SDLTest_AssertCheck(SDL_Libretro_AddDiskImage(NULL, "foo.bin") == false, "AddDiskImage(NULL) false");
     SDLTest_AssertCheck(SDL_Libretro_AddDiskImage(lr, NULL) == false, "AddDiskImage(lr, NULL) false");
+    char label[64];
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(NULL, 0, label, sizeof(label)) == false, "GetDiskLabel(NULL) false");
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 0, label, sizeof(label)) == false, "GetDiskLabel false without core");
+    SDLTest_AssertCheck(SDL_Libretro_SetInitialDisk(NULL, 0, TEST_CONTENT_PATH) == false, "SetInitialDisk(NULL) false");
+    SDLTest_AssertCheck(SDL_Libretro_SetInitialDisk(lr, 0, TEST_CONTENT_PATH) == false, "SetInitialDisk false without core");
 
-    // Load a core that provides disk control.
+    // Load a core that provides the extended disk control interface.
     SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, TEST_CORE_PATH) == true, "LoadCore succeeds");
+
+    // The initial disk is handed to the core before the game loads.
+    typedef bool (*GetInitialDiskFn)(unsigned*, char*, size_t);
+    GetInitialDiskFn getInitialDisk = (GetInitialDiskFn)SDL_LoadFunction(lr->core.symbols.handle, "test_core_get_initial_disk");
+    SDLTest_AssertCheck(getInitialDisk != NULL, "test_core exports test_core_get_initial_disk");
+    SDLTest_AssertCheck(SDL_Libretro_SetInitialDisk(lr, 0, NULL) == false, "SetInitialDisk(NULL path) false");
+    SDLTest_AssertCheck(SDL_Libretro_SetInitialDisk(lr, 0, TEST_CONTENT_PATH) == true, "SetInitialDisk succeeds before LoadGame");
+    unsigned initialIndex = 99;
+    char initialPath[1024];
+    SDLTest_AssertCheck(getInitialDisk && getInitialDisk(&initialIndex, initialPath, sizeof(initialPath))
+        && initialIndex == 0 && SDL_strcmp(initialPath, TEST_CONTENT_PATH) == 0, "Core got the initial disk index and path");
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 0, label, sizeof(label)) == false, "GetDiskLabel false without a game");
+
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds");
 
     // The test core starts with 1 disk.
     SDLTest_AssertCheck(SDL_Libretro_GetDiskCount(lr) == 1, "Initial disk count is 1");
     SDLTest_AssertCheck(SDL_Libretro_GetDiskIndex(lr) == 0, "Initial disk index is 0");
+
+    // Labels come from the core.
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 0, label, sizeof(label)) == true, "GetDiskLabel(0) succeeds");
+    SDLTest_AssertCheck(SDL_strcmp(label, "Test Disk 1") == 0, "Disk 0 label is 'Test Disk 1', got '%s'", label);
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 5, label, sizeof(label)) == false, "GetDiskLabel out of range false");
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 0, NULL, sizeof(label)) == false, "GetDiskLabel(NULL label) false");
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 0, label, 0) == false, "GetDiskLabel(len 0) false");
 
     // Can't change index without ejecting first.
     SDLTest_AssertCheck(SDL_Libretro_SetDiskIndex(lr, 0) == false, "SetDiskIndex fails while inserted");
@@ -3726,6 +3930,8 @@ static int SDLCALL test_DiskControl(void *arg) {
     // Add a new disk image.
     SDLTest_AssertCheck(SDL_Libretro_AddDiskImage(lr, TEST_CONTENT_PATH) == true, "AddDiskImage succeeds");
     SDLTest_AssertCheck(SDL_Libretro_GetDiskCount(lr) == 2, "Disk count is now 2");
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 1, label, sizeof(label)) == true && SDL_strcmp(label, "Test Disk 2") == 0,
+        "Added disk has a label");
 
     // Switch to the new disk.
     SDLTest_AssertCheck(SDL_Libretro_SetDiskIndex(lr, 1) == true, "SetDiskIndex to 1 succeeds");
@@ -3747,9 +3953,24 @@ static int SDLCALL test_DiskControl(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_EjectDisk(lr) == true, "EjectDisk after game reload");
     SDLTest_AssertCheck(SDL_Libretro_InsertDisk(lr) == true, "InsertDisk after game reload");
 
+    // A core registering the original disk interface gets it used, without the extended labels.
+    static const struct retro_disk_control_callback legacy = {
+        test_LegacyDiskSetEject, test_LegacyDiskGetEject, test_LegacyDiskGetIndex, test_LegacyDiskSetIndex,
+        test_LegacyDiskGetCount, test_LegacyDiskReplace, test_LegacyDiskAdd,
+    };
+    char legacyLabel[32];
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, (void*)&legacy) == true,
+        "SET_DISK_CONTROL_INTERFACE accepted");
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskCount(lr) == 3, "The original disk interface reports its disks");
+    SDLTest_AssertCheck(SDL_Libretro_EjectDisk(lr) == true && test_legacyDiskEjected, "EjectDisk reaches the original disk interface");
+    SDLTest_AssertCheck(SDL_Libretro_SetDiskIndex(lr, 2) == true && test_legacyDiskIndex == 2, "SetDiskIndex reaches the original disk interface");
+    SDLTest_AssertCheck(SDL_Libretro_InsertDisk(lr) == true && !test_legacyDiskEjected, "InsertDisk reaches the original disk interface");
+    SDLTest_AssertCheck(SDL_Libretro_GetDiskLabel(lr, 0, legacyLabel, sizeof(legacyLabel)) == false, "The original disk interface has no labels");
+
     // Unloading the core drops the interface.
     SDL_Libretro_UnloadCore(lr);
     SDLTest_AssertCheck(lr->core.disk_control.get_num_images == NULL, "UnloadCore clears disk control");
+    SDLTest_AssertCheck(SDL_Libretro_SetInitialDisk(lr, 0, TEST_CONTENT_PATH) == false, "SetInitialDisk false after UnloadCore");
 
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
@@ -4209,6 +4430,77 @@ static int SDLCALL test_VFSTruncate(void *arg) {
     SDLTest_AssertCheck(data != NULL && size == 7 && SDL_memcmp(data, "0123456", 7) == 0, "File on disk is '0123456'");
     SDL_free(data);
 
+    SDL_RemovePath(path);
+    return TEST_COMPLETED;
+#endif
+}
+
+#ifndef SDL_LIBRETRO_DISABLE_VFS
+/* A VFS open override that counts its calls, then defers to the SDL VFS. */
+static int test_vfsOpenCalls = 0;
+static struct retro_vfs_file_handle* test_VFSOpenCounted(const char* path, unsigned mode, unsigned hints) {
+    test_vfsOpenCalls++;
+    return SDL_Libretro_VFS_Open(path, mode, hints);
+}
+#endif
+
+static int SDLCALL test_SetVFS(void *arg) {
+    (void)arg;
+#if defined(SDL_LIBRETRO_DISABLE_VFS) || !defined(TEST_CORE_PATH)
+    return TEST_SKIPPED;
+#else
+    SDL_Libretro_SetVFS(NULL, NULL);
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "Fresh context uses the SDL VFS");
+
+    // The interface is copied, and NULL members fall back to the SDL VFS.
+    struct retro_vfs_interface custom;
+    SDL_zero(custom);
+    custom.open = test_VFSOpenCounted;
+    SDL_Libretro_SetVFS(lr, &custom);
+    custom.open = NULL;
+    SDLTest_AssertCheck(lr->vfs_interface.open == test_VFSOpenCounted, "SetVFS installs the custom open");
+    SDLTest_AssertCheck(lr->vfs_interface.read == SDL_Libretro_VFS_Read && lr->vfs_interface.close == SDL_Libretro_VFS_Close,
+        "NULL members fall back to the SDL VFS");
+
+    // A full-path core opens its content through the custom VFS.
+    char path[1024];
+    SDL_snprintf(path, sizeof(path), "%stest_set_vfs.vfs", SDL_GetBasePath());
+    SDLTest_AssertCheck(SDL_SaveFile(path, "SETVFS", 6) == true, "Content file written");
+    test_vfsOpenCalls = 0;
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, TEST_CORE_PATH) == true, "LoadCore succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, path) == true, "LoadGame succeeds");
+    SDLTest_AssertCheck(test_vfsOpenCalls > 0, "Core opened the content through the custom VFS");
+    void* sram = SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, NULL);
+    SDLTest_AssertCheck(sram && SDL_memcmp(sram, "SETVFS", 6) == 0, "Core read the content through the custom VFS");
+    SDL_Libretro_UnloadCore(lr);
+
+    SDL_Libretro_SetVFS(lr, NULL);
+    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "SetVFS(NULL) restores the SDL VFS");
+
+#if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(NULL) == false, "PhysFS_Init(NULL) false");
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
+    SDLTest_AssertCheck(lr->physfsReady == true, "PhysFS is ready");
+    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open, "PhysFS_Init routes the VFS through PhysFS");
+    SDLTest_AssertCheck(lr->vfs_interface.read == SDL_Libretro_VFS_Read, "PhysFS keeps the SDL VFS for the rest");
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init is safe to call again");
+
+    // Files outside PhysFS fall through to the SDL VFS.
+    struct retro_vfs_file_handle* h = lr->vfs_interface.open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+    char buf[8] = {0};
+    SDLTest_AssertCheck(h != NULL && lr->vfs_interface.read(h, buf, 6) == 6 && SDL_memcmp(buf, "SETVFS", 6) == 0,
+        "PhysFS VFS opens files outside PhysFS");
+    if (h) lr->vfs_interface.close(h);
+
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit shuts PhysFS down");
+    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "PhysFS_Quit restores the SDL VFS");
+#else
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == false, "PhysFS_Init fails without SDL_LIBRETRO_ENABLE_PHYSFS");
+#endif
+
+    SDL_Libretro_Destroy(lr);
     SDL_RemovePath(path);
     return TEST_COMPLETED;
 #endif
@@ -5633,6 +5925,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_LateOptionConfig, "Late-registered options get their saved values"),
     LIBRETRO_TEST_CASE(test_ConfigUnparseable, "An unparseable config is never overwritten"),
     LIBRETRO_TEST_CASE(test_SaveConfig,       "SaveConfig writes the config before Destroy"),
+    LIBRETRO_TEST_CASE(test_InitConfig,       "InitConfig uses the pref path config"),
     LIBRETRO_TEST_CASE(test_LoadCore,         "Load test core and verify metadata"),
     LIBRETRO_TEST_CASE(test_Subsystem,        "Subsystem info incl. per-rom memory descriptors"),
     LIBRETRO_TEST_CASE(test_LoadGame,         "Load game, run frames, save/load state"),
@@ -5679,6 +5972,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_Cheats,           "Cheat set/reset with and without core"),
     LIBRETRO_TEST_CASE(test_OSD,              "OSD message push, query, duplicate, and clear"),
     LIBRETRO_TEST_CASE(test_VFSTruncate,      "VFS truncate keeps the handle usable"),
+    LIBRETRO_TEST_CASE(test_SetVFS,           "SetVFS overrides and PhysFS_Init routing"),
     LIBRETRO_TEST_CASE(test_Events,           "SDL event pushes: env dispatch, watches, and lifecycle"),
     LIBRETRO_TEST_CASE(test_EventRange,       "Create reserves the SDL_EVENT_LIBRETRO range"),
 #ifdef SDL_LIBRETRO_ENABLE_MENU
