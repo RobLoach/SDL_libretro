@@ -1,6 +1,7 @@
 #include "libretro.h"
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 #define WIDTH  320
 #define HEIGHT 240
@@ -83,6 +84,32 @@ RETRO_API bool test_core_get_disk(unsigned index, char *path, size_t pathSize, v
 static bool RETRO_CALLCONV disk_add_image_index(void) {
     if (disk_count >= MAX_DISK_IMAGES) return false;
     disk_count++;
+    return true;
+}
+
+/* The initial disk the frontend asked for, read via test_core_get_initial_disk(). */
+static unsigned disk_initial_index = (unsigned)-1;
+static char disk_initial_path[256];
+
+static bool RETRO_CALLCONV disk_set_initial_image(unsigned index, const char *path) {
+    if (!path) return false;
+    disk_initial_index = index;
+    strncpy(disk_initial_path, path, sizeof(disk_initial_path) - 1);
+    disk_initial_path[sizeof(disk_initial_path) - 1] = '\0';
+    return true;
+}
+
+static bool RETRO_CALLCONV disk_get_image_label(unsigned index, char *label, size_t len) {
+    if (index >= disk_count || !label || len == 0) return false;
+    snprintf(label, len, "Test Disk %u", index + 1);
+    return true;
+}
+
+RETRO_API bool test_core_get_initial_disk(unsigned *index, char *path, size_t pathSize) {
+    if (disk_initial_index == (unsigned)-1 || pathSize == 0) return false;
+    *index = disk_initial_index;
+    strncpy(path, disk_initial_path, pathSize - 1);
+    path[pathSize - 1] = '\0';
     return true;
 }
 
@@ -198,16 +225,35 @@ RETRO_API void retro_set_environment(retro_environment_t cb) {
     };
     cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK, (void *)&update_cb);
 
-    static const struct retro_disk_control_callback disk_cb = {
-        disk_set_eject_state,
-        disk_get_eject_state,
-        disk_get_image_index,
-        disk_set_image_index,
-        disk_get_num_images,
-        disk_replace_image_index,
-        disk_add_image_index,
-    };
-    cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, (void *)&disk_cb);
+    // Like real cores, use the extended disk interface when the frontend has it.
+    unsigned disk_version = 0;
+    if (cb(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &disk_version) && disk_version >= 1) {
+        static const struct retro_disk_control_ext_callback disk_ext_cb = {
+            disk_set_eject_state,
+            disk_get_eject_state,
+            disk_get_image_index,
+            disk_set_image_index,
+            disk_get_num_images,
+            disk_replace_image_index,
+            disk_add_image_index,
+            disk_set_initial_image,
+            NULL,
+            disk_get_image_label,
+        };
+        cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, (void *)&disk_ext_cb);
+    }
+    else {
+        static const struct retro_disk_control_callback disk_cb = {
+            disk_set_eject_state,
+            disk_get_eject_state,
+            disk_get_image_index,
+            disk_set_image_index,
+            disk_get_num_images,
+            disk_replace_image_index,
+            disk_add_image_index,
+        };
+        cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, (void *)&disk_cb);
+    }
 }
 
 RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
