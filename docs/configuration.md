@@ -17,6 +17,7 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 | `ENABLE_MENU` | Enable the nuklear_console menu |
 | `MENU_TOGGLE_KEY` | The default key of the Menu hotkey, which toggles the menu (default `SDLK_F1`) |
 | `MENU_FONT_HEIGHT` | Base menu font height in pixels (default `13`) |
+| `MENU_WINDOW_TITLE` | The title of the menu's Nuklear window (default `"SDL_libretro"`) |
 | `ENABLE_MENU_THEMES` | Enable the menu's color themes from [nuklear_tinted](https://github.com/RobLoach/nuklear_tinted). Without it, the menu only has Nuklear's Dark style |
 | `MENU_DEFAULT_STYLE` | The initial menu theme (default `SDL_LIBRETRO_MENU_STYLE_CATPPUCCIN_MOCHA` with themes, otherwise `SDL_LIBRETRO_MENU_STYLE_DARK`) |
 | `DISABLE_PHYSFS`, `DISABLE_MENU` | Turn PhysFS or the menu back off, even when enabled |

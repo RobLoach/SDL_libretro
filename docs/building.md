@@ -12,7 +12,7 @@ To build a release instead, download its `SDL_libretro-<version>.tar.gz`, which 
 
 An SDL3 already installed on the system is used when found (point `CMAKE_PREFIX_PATH` at it if it's somewhere CMake doesn't look). Otherwise, SDL3 is fetched and built via CMake FetchContent.
 
-With `SDL_LIBRETRO_DOWNLOAD_CORES` enabled (default for native builds), a few libretro cores are downloaded into the build directory for testing:
+With `SDL_LIBRETRO_DOWNLOAD_CORES` enabled (the default when SDL_libretro is the top-level project), a few libretro cores are downloaded into the build directory for testing. The Emscripten build of the example app requires it, since it preloads the cores into the web demo:
 
 - [snes9x](https://github.com/libretro/snes9x) (Super Nintendo)
 - [fceumm](https://github.com/libretro/libretro-fceumm) (Nintendo Entertainment System)
