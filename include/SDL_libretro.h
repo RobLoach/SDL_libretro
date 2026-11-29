@@ -58,7 +58,7 @@
  * \see SDL_LIBRETRO_VERSION
  * \see SDL_LIBRETRO_VERSION_ATLEAST
  */
-#define SDL_LIBRETRO_MINOR_VERSION 1
+#define SDL_LIBRETRO_MINOR_VERSION 2
 
 /**
  * The micro/patch version of SDL_Libretro.
