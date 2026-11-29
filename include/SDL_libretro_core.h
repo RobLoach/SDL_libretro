@@ -213,11 +213,11 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     SDL_Libretro_UnloadCore(lr);
 
     // Ensure the Saves and System directories exist, since the core may need them.
-    if (lr->saveDirectory[0] != '\0') {
-        SDL_CreateDirectory(lr->saveDirectory);
+    if (lr->saveDirectory[0] != '\0' && !SDL_CreateDirectory(lr->saveDirectory)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to create save directory '%s': %s", lr->saveDirectory, SDL_GetError());
     }
-    if (lr->systemDirectory[0] != '\0') {
-        SDL_CreateDirectory(lr->systemDirectory);
+    if (lr->systemDirectory[0] != '\0' && !SDL_CreateDirectory(lr->systemDirectory)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to create system directory '%s': %s", lr->systemDirectory, SDL_GetError());
     }
 
     // If the corePath is just a name, see if it lives in the loaded coreLibrary.
@@ -1291,9 +1291,12 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
     // running game is unloaded, so a missing one leaves it running.
     struct retro_game_info* gameInfos = (struct retro_game_info*)SDL_calloc(numPaths, sizeof(struct retro_game_info));
     void** fileBuffers = (void**)SDL_calloc(numPaths, sizeof(void*));
-    if (!gameInfos || !fileBuffers) {
+    // Allocated up front too, so running out of memory leaves the running game alone.
+    struct retro_game_info_ext* extArray = (struct retro_game_info_ext*)SDL_calloc(numPaths, sizeof(struct retro_game_info_ext));
+    if (!gameInfos || !fileBuffers || !extArray) {
         SDL_free(gameInfos);
         SDL_free(fileBuffers);
+        SDL_free(extArray);
         SDL_SetError("[SDL_Libretro] Allocation failed");
         return false;
     }
@@ -1315,6 +1318,7 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
                 for (unsigned j = 0; j < i; j++) SDL_free(fileBuffers[j]);
                 SDL_free(fileBuffers);
                 SDL_free(gameInfos);
+                SDL_free(extArray);
                 return false;
             }
             gameInfos[i].data = fileBuffers[i];
@@ -1325,6 +1329,7 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
             for (unsigned j = 0; j < i; j++) SDL_free(fileBuffers[j]);
             SDL_free(fileBuffers);
             SDL_free(gameInfos);
+            SDL_free(extArray);
             return false;
         }
     }
@@ -1346,15 +1351,13 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
 
     // GET_GAME_INFO_EXT hands subsystem cores one entry per content file, in subsystem order. Files that weren't given keep a NULL full_path.
     SDL_Libretro_FreeGameInfoExtArray(lr);
-    lr->core.gameInfoExtArray = (struct retro_game_info_ext*)SDL_calloc(numPaths, sizeof(struct retro_game_info_ext));
-    if (lr->core.gameInfoExtArray) {
-        lr->core.gameInfoExtCount = numPaths;
-        for (unsigned i = 0; i < numPaths; i++) {
-            SDL_Libretro_FillGameInfoExt(&lr->core.gameInfoExtArray[i], paths[i]);
-            lr->core.gameInfoExtArray[i].data = gameInfos[i].data;
-            lr->core.gameInfoExtArray[i].size = gameInfos[i].size;
-            lr->core.gameInfoExtArray[i].persistent_data = false;
-        }
+    lr->core.gameInfoExtArray = extArray;
+    lr->core.gameInfoExtCount = numPaths;
+    for (unsigned i = 0; i < numPaths; i++) {
+        SDL_Libretro_FillGameInfoExt(&lr->core.gameInfoExtArray[i], paths[i]);
+        lr->core.gameInfoExtArray[i].data = gameInfos[i].data;
+        lr->core.gameInfoExtArray[i].size = gameInfos[i].size;
+        lr->core.gameInfoExtArray[i].persistent_data = false;
     }
 
     SDL_Libretro_SetCoreCallbacks(lr);

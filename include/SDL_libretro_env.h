@@ -901,11 +901,22 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                                                 memory[m].type = info[i].roms[r].memory[m].type;
                                             }
                                         }
+                                        else {
+                                            SDL_Libretro_FreeSubsystems(lr);
+                                            return SDL_SetError("[SDL_Libretro] Out of memory copying subsystem info");
+                                        }
                                     }
                                 }
                             }
+                            else {
+                                SDL_Libretro_FreeSubsystems(lr);
+                                return SDL_SetError("[SDL_Libretro] Out of memory copying subsystem info");
+                            }
                         }
                     }
+                }
+                else {
+                    return SDL_SetError("[SDL_Libretro] Out of memory copying subsystem info");
                 }
             }
             return true;
@@ -936,8 +947,15 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                             types[t].desc = info[i].types[t].desc ? SDL_strdup(info[i].types[t].desc) : NULL;
                         }
                     }
+                    else {
+                        SDL_Libretro_FreeControllerInfo(lr);
+                        return SDL_SetError("[SDL_Libretro] Out of memory copying controller info");
+                    }
                     lr->core.controllerInfo[i].types = types;
                 }
+            }
+            else {
+                return SDL_SetError("[SDL_Libretro] Out of memory copying controller info");
             }
             return true;
         }
@@ -967,6 +985,9 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                             return SDL_SetError("[SDL_Libretro] Out of memory copying memory map");
                         }
                     }
+                }
+                else {
+                    return SDL_SetError("[SDL_Libretro] Out of memory copying memory map");
                 }
             }
             return true;
@@ -1000,13 +1021,19 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             if (count > 0) {
                 lr->core.contentInfoOverrides = (struct retro_system_content_info_override*)
                     SDL_calloc(count, sizeof(struct retro_system_content_info_override));
-                if (lr->core.contentInfoOverrides) {
-                    for (unsigned i = 0; i < count; i++) {
-                        lr->core.contentInfoOverrides[i] = overrides[i];
-                        // The core only guarantees the extensions string for this call, so deep-copy it.
-                        lr->core.contentInfoOverrides[i].extensions = SDL_strdup(overrides[i].extensions);
+                if (!lr->core.contentInfoOverrides) {
+                    return SDL_SetError("[SDL_Libretro] Out of memory copying content info overrides");
+                }
+                lr->core.contentInfoOverrideCount = count;
+                for (unsigned i = 0; i < count; i++) {
+                    lr->core.contentInfoOverrides[i] = overrides[i];
+                    // The core only guarantees the extensions string for this call, so deep-copy it.
+                    lr->core.contentInfoOverrides[i].extensions = SDL_strdup(overrides[i].extensions);
+                    if (!lr->core.contentInfoOverrides[i].extensions) {
+                        // Entries past i are still zeroed by SDL_calloc, so the free only touches our copies.
+                        SDL_Libretro_FreeContentInfoOverrides(lr);
+                        return SDL_SetError("[SDL_Libretro] Out of memory copying content info overrides");
                     }
-                    lr->core.contentInfoOverrideCount = count;
                 }
             }
             return true;
