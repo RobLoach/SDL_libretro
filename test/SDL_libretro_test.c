@@ -13,6 +13,32 @@ static Uint64 test_fakeTicksNS = 0;
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_test.h>
 
+/* Allocation failure injection: the Nth allocation on the arming thread fails. The
+ * wrappers forward to SDL's original allocator, so memory freed across the switch is fine. */
+static int test_allocFailCountdown = 0;
+static SDL_ThreadID test_allocFailThread = 0;
+static SDL_malloc_func test_realMalloc;
+static SDL_calloc_func test_realCalloc;
+static SDL_realloc_func test_realRealloc;
+static SDL_free_func test_realFree;
+static bool test_AllocShouldFail(void) {
+    if (test_allocFailCountdown <= 0 || SDL_GetCurrentThreadID() != test_allocFailThread) return false;
+    return --test_allocFailCountdown == 0;
+}
+static void* SDLCALL test_FailingMalloc(size_t size) { return test_AllocShouldFail() ? NULL : test_realMalloc(size); }
+static void* SDLCALL test_FailingCalloc(size_t nmemb, size_t size) { return test_AllocShouldFail() ? NULL : test_realCalloc(nmemb, size); }
+static void* SDLCALL test_FailingRealloc(void* mem, size_t size) { return test_AllocShouldFail() ? NULL : test_realRealloc(mem, size); }
+static void test_FailNthAllocation(int nth) {
+    SDL_GetOriginalMemoryFunctions(&test_realMalloc, &test_realCalloc, &test_realRealloc, &test_realFree);
+    test_allocFailThread = SDL_GetCurrentThreadID();
+    test_allocFailCountdown = nth;
+    SDL_SetMemoryFunctions(test_FailingMalloc, test_FailingCalloc, test_FailingRealloc, test_realFree);
+}
+static void test_RestoreAllocations(void) {
+    test_allocFailCountdown = 0;
+    SDL_SetMemoryFunctions(test_realMalloc, test_realCalloc, test_realRealloc, test_realFree);
+}
+
 /* A retro_serialize stand-in that always fails, for testing failed saves. */
 static bool test_FailSerialize(void* data, size_t size) {
     (void)data;
@@ -2218,6 +2244,13 @@ static int SDLCALL test_LoadGameSpecial(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_LoadGameSpecial(lr, "sgb", missingFiles, 2) == false, "A missing ROM file fails");
     SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "Rejected special loads keep the running game");
 
+    // Running out of memory for the GET_GAME_INFO_EXT entries (the third allocation) fails the load and keeps the running game.
+    test_FailNthAllocation(3);
+    bool oomLoaded = SDL_Libretro_LoadGameSpecial(lr, "sgb", paths, 2);
+    test_RestoreAllocations();
+    SDLTest_AssertCheck(oomLoaded == false, "Special load fails when the info-ext array can't be allocated");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "A failed info-ext allocation keeps the running game");
+
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
@@ -2226,6 +2259,72 @@ static int SDLCALL test_LoadGameSpecial(void *arg) {
     SDL_Quit();
     return TEST_COMPLETED;
 #endif
+}
+
+/* Env commands that copy core data report false, and keep no partial copy, when an allocation fails. */
+static int SDLCALL test_EnvCopyAllocFailure(void *arg) {
+    (void)arg;
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro* prevActive = SDL_Libretro_active;
+    SDL_Libretro_active = lr;
+    bool ok;
+
+    // SET_MEMORY_MAPS: the descriptor array is the first allocation.
+    struct retro_memory_descriptor descs[1];
+    SDL_zeroa(descs);
+    descs[0].len = 16;
+    struct retro_memory_map map = { descs, 1 };
+    test_FailNthAllocation(1);
+    ok = SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+    test_RestoreAllocations();
+    SDLTest_AssertCheck(!ok, "SET_MEMORY_MAPS fails when the copy can't be allocated");
+    SDLTest_AssertCheck(lr->core.memoryMapDescriptors == NULL && lr->core.memoryMapDescriptorCount == 0, "SET_MEMORY_MAPS keeps no partial copy");
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map) && lr->core.memoryMapDescriptorCount == 1, "SET_MEMORY_MAPS succeeds with memory");
+
+    // SET_SUBSYSTEM_INFO: subsystem array (1st), then desc and ident, then the rom array (4th), then rom strings, then the memory array (7th).
+    struct retro_subsystem_memory_info mem[] = { { "srm", 0x101 } };
+    struct retro_subsystem_rom_info roms[] = { { "Rom", "gb", false, false, true, mem, 1 } };
+    struct retro_subsystem_info subs[] = { { "Sub", "sub", roms, 1, 1 }, { NULL, NULL, NULL, 0, 0 } };
+    const int subsFail[] = { 1, 4, 7 };
+    for (unsigned i = 0; i < SDL_arraysize(subsFail); i++) {
+        test_FailNthAllocation(subsFail[i]);
+        ok = SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, subs);
+        test_RestoreAllocations();
+        SDLTest_AssertCheck(!ok, "SET_SUBSYSTEM_INFO fails when allocation %d fails", subsFail[i]);
+        SDLTest_AssertCheck(lr->core.subsystems == NULL && lr->core.subsystemCount == 0, "SET_SUBSYSTEM_INFO keeps no partial copy after allocation %d fails", subsFail[i]);
+    }
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, subs) && lr->core.subsystemCount == 1 &&
+        lr->core.subsystems[0].num_roms == 1 && lr->core.subsystems[0].roms[0].num_memory == 1, "SET_SUBSYSTEM_INFO succeeds with memory");
+
+    // SET_CONTROLLER_INFO: info array (1st), then the type array (2nd).
+    struct retro_controller_description types[] = { { "Pad", RETRO_DEVICE_JOYPAD } };
+    struct retro_controller_info ctrl[] = { { types, 1 }, { NULL, 0 } };
+    const int ctrlFail[] = { 1, 2 };
+    for (unsigned i = 0; i < SDL_arraysize(ctrlFail); i++) {
+        test_FailNthAllocation(ctrlFail[i]);
+        ok = SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ctrl);
+        test_RestoreAllocations();
+        SDLTest_AssertCheck(!ok, "SET_CONTROLLER_INFO fails when allocation %d fails", ctrlFail[i]);
+        SDLTest_AssertCheck(lr->core.controllerInfo == NULL && lr->core.controllerInfoCount == 0, "SET_CONTROLLER_INFO keeps no partial copy after allocation %d fails", ctrlFail[i]);
+    }
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ctrl) && lr->core.controllerInfoCount == 1 &&
+        lr->core.controllerInfo[0].num_types == 1, "SET_CONTROLLER_INFO succeeds with memory");
+
+    // SET_CONTENT_INFO_OVERRIDE: override array (1st), then the extensions string (2nd).
+    struct retro_system_content_info_override overrides[] = { { "txt", false, true }, { NULL, false, false } };
+    const int overrideFail[] = { 1, 2 };
+    for (unsigned i = 0; i < SDL_arraysize(overrideFail); i++) {
+        test_FailNthAllocation(overrideFail[i]);
+        ok = SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, overrides);
+        test_RestoreAllocations();
+        SDLTest_AssertCheck(!ok, "SET_CONTENT_INFO_OVERRIDE fails when allocation %d fails", overrideFail[i]);
+        SDLTest_AssertCheck(lr->core.contentInfoOverrides == NULL && lr->core.contentInfoOverrideCount == 0, "SET_CONTENT_INFO_OVERRIDE keeps no partial copy after allocation %d fails", overrideFail[i]);
+    }
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, overrides) && lr->core.contentInfoOverrideCount == 1, "SET_CONTENT_INFO_OVERRIDE succeeds with memory");
+
+    SDL_Libretro_Destroy(lr);
+    SDL_Libretro_active = prevActive;
+    return TEST_COMPLETED;
 }
 
 static int SDLCALL test_LoadGameFailure(void *arg) {
@@ -5664,6 +5763,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_MousePort,         "Mouse, pointer, and lightgun answer one port"),
     LIBRETRO_TEST_CASE(test_InputDescriptorCopy, "Input descriptors and controller info are deep-copied"),
     LIBRETRO_TEST_CASE(test_LoadGameFailure,   "Failed load resets content state cleanly"),
+    LIBRETRO_TEST_CASE(test_EnvCopyAllocFailure, "Env copies fail cleanly when allocation fails"),
     LIBRETRO_TEST_CASE(test_ContentExtension,  "Content extension extraction"),
     LIBRETRO_TEST_CASE(test_ExtensionInList,   "Extension-in-pipe-list matching"),
     LIBRETRO_TEST_CASE(test_PortDeviceOnLoad, "Port devices re-applied after game load"),
