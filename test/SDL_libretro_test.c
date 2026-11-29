@@ -7,6 +7,7 @@ static Uint64 test_fakeTicksNS = 0;
 
 #define SDL_LIBRETRO_IMPLEMENTATION
 #define SDL_LIBRETRO_ENABLE_PHYSFS
+#define SDL_LIBRETRO_ENABLE_MENU_THEMES
 #include "SDL_libretro.h"
 
 #include <SDL3/SDL_main.h>
@@ -4594,6 +4595,8 @@ static int SDLCALL test_Menu(void *arg) {
         // Styles
         SDLTest_AssertCheck(SDL_Libretro_GetMenuStyle(menu) == SDL_LIBRETRO_MENU_STYLE_CATPPUCCIN_MOCHA,
             "Menu starts with the default style");
+        SDLTest_AssertCheck(menu->ctx->style.window.background.a == 235,
+            "Menu starts translucent, after the Theme widget applies its style");
         SDLTest_AssertCheck(SDL_Libretro_SetMenuStyle(NULL, SDL_LIBRETRO_MENU_STYLE_DARK) == false,
             "SetMenuStyle(NULL) fails");
         SDLTest_AssertCheck(SDL_Libretro_SetMenuStyle(menu, SDL_LIBRETRO_MENU_STYLE_COUNT) == false,
@@ -4608,20 +4611,53 @@ static int SDLCALL test_Menu(void *arg) {
 
         // Regression probes for the theme colors.
         SDLTest_AssertCheck(test_MenuStyleHasColors(menu, SDL_LIBRETRO_MENU_STYLE_CATPPUCCIN_MOCHA,
-            nk_rgba(205, 214, 244, 255), nk_rgba(30, 30, 46, 235), nk_rgba(180, 190, 254, 255)),
+            nk_rgba(205, 214, 244, 255), nk_rgba(30, 30, 46, 235), nk_rgba(137, 180, 250, 255)),
             "Mocha colors match");
         SDLTest_AssertCheck(test_MenuStyleHasColors(menu, SDL_LIBRETRO_MENU_STYLE_CATPPUCCIN_LATTE,
-            nk_rgba(76, 79, 105, 255), nk_rgba(239, 241, 245, 235), nk_rgba(223, 142, 29, 255)),
+            nk_rgba(76, 79, 105, 255), nk_rgba(239, 241, 245, 235), nk_rgba(30, 102, 245, 255)),
             "Latte colors match");
         SDLTest_AssertCheck(test_MenuStyleHasColors(menu, SDL_LIBRETRO_MENU_STYLE_CATPPUCCIN_FRAPPE,
-            nk_rgba(198, 208, 245, 255), nk_rgba(48, 52, 70, 235), nk_rgba(244, 184, 228, 255)),
+            nk_rgba(198, 208, 245, 255), nk_rgba(48, 52, 70, 235), nk_rgba(140, 170, 238, 255)),
             "Frappe colors match");
         SDLTest_AssertCheck(test_MenuStyleHasColors(menu, SDL_LIBRETRO_MENU_STYLE_CATPPUCCIN_MACCHIATO,
-            nk_rgba(202, 211, 245, 255), nk_rgba(36, 39, 58, 235), nk_rgba(238, 212, 159, 255)),
+            nk_rgba(202, 211, 245, 255), nk_rgba(36, 39, 58, 235), nk_rgba(138, 173, 244, 255)),
             "Macchiato colors match");
         SDLTest_AssertCheck(test_MenuStyleHasColors(menu, SDL_LIBRETRO_MENU_STYLE_DRACULA,
-            nk_rgba(248, 248, 242, 255), nk_rgba(40, 42, 54, 235), nk_rgba(255, 121, 198, 255)),
+            nk_rgba(248, 248, 242, 255), nk_rgba(40, 42, 54, 235), nk_rgba(189, 147, 249, 255)),
             "Dracula colors match");
+
+        // The Theme row is nuklear_console's theme widget, over the menu's styles.
+        {
+            nk_console* audioVideo = nk_console_find_by_path(menu->console, "Settings/Audio & Video");
+            nk_console* theme = NULL;
+            for (size_t i = 0; audioVideo != NULL && i < cvector_size(audioVideo->children); i++) {
+                nk_console* child = audioVideo->children[i];
+                if (child->type == NK_CONSOLE_COMBOBOX && SDL_strcmp(((nk_console_combobox_data*)child->data)->label, "Theme") == 0) {
+                    theme = child;
+                }
+            }
+            SDLTest_AssertCheck(theme != NULL, "Settings has a Theme widget");
+            if (theme != NULL) {
+                SDLTest_AssertCheck(cvector_size(theme->children) == 1 + SDL_LIBRETRO_MENU_STYLE_COUNT &&
+                    SDL_strcmp(theme->children[1]->label, "Catppuccin Mocha") == 0 &&
+                    SDL_strcmp(theme->children[SDL_LIBRETRO_MENU_STYLE_COUNT]->label, "Dark") == 0,
+                    "Theme options are the styles' scheme names, then Dark");
+
+                // Choosing Dracula applies it, keeps the menu translucent, and saves the choice.
+                SDL_LibretroMenuStyle previous = SDL_Libretro_GetMenuStyle(menu);
+                nk_console* active = nk_console_active_parent(theme);
+                menu->settingsDirty = false;
+                nk_console_set_active_parent(theme);
+                nk_console_trigger_event(theme->children[1 + SDL_LIBRETRO_MENU_STYLE_DRACULA], NK_CONSOLE_EVENT_CLICKED);
+                struct nk_color window = menu->ctx->style.window.background;
+                SDLTest_AssertCheck(SDL_Libretro_GetMenuStyle(menu) == SDL_LIBRETRO_MENU_STYLE_DRACULA && menu->settingsDirty,
+                    "Choosing a theme sets the menu style and saves it");
+                SDLTest_AssertCheck(window.r == 40 && window.g == 42 && window.b == 54 && window.a == 235,
+                    "The chosen theme applies, keeping the menu translucent");
+                nk_console_set_active_parent(active);
+                SDL_Libretro_SetMenuStyle(menu, previous);
+            }
+        }
 
         // UI scale: the resolution thresholds step the automatic scale.
         SDLTest_AssertCheck(SDL_Libretro_MenuAutoScale(1279) == 1.0f, "Auto scale 1x below 1280");
