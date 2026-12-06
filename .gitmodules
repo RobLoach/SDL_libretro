@@ -38,3 +38,8 @@
 	url = https://github.com/RobLoach/nuklear_tinted.git
     ignore = dirty
     branch = master
+[submodule "vendor/tinted-c"]
+	path = vendor/tinted-c
+	url = https://github.com/RobLoach/tinted-c.git
+    ignore = dirty
+    branch = master
