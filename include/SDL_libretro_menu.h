@@ -90,11 +90,12 @@
 #define SDL_LIBRETRO_MENU_NUKLEAR_TINTED_H "nuklear_tinted.h"
 #endif
 #include SDL_LIBRETRO_MENU_NUKLEAR_TINTED_H
-#include "base16-catppuccin-mocha.h"
-#include "base16-catppuccin-latte.h"
-#include "base16-catppuccin-frappe.h"
-#include "base16-catppuccin-macchiato.h"
-#include "base16-dracula.h"
+#define TINTED_base16_catppuccin_mocha
+#define TINTED_base16_catppuccin_latte
+#define TINTED_base16_catppuccin_frappe
+#define TINTED_base16_catppuccin_macchiato
+#define TINTED_base16_dracula
+#include "tinted.h"
 #ifndef NK_CONSOLE_THEME_DEFAULT_LABEL
 #define NK_CONSOLE_THEME_DEFAULT_LABEL "Dark"
 #endif
