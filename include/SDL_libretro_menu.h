@@ -3553,6 +3553,10 @@ static void SDL_Libretro_MenuRenderWindow(SDL_LibretroMenu* menu, struct nk_rect
     // Hide the scrollbar while the page fits, as NK_WINDOW_SCROLL_AUTO_HIDE
     // does in nk_console_render_window().
     nk_flags flags = NK_WINDOW_TITLE | NK_WINDOW_SCROLL_AUTO_HIDE | (data->scrollbar_hidden ? NK_WINDOW_NO_SCROLLBAR : 0);
+
+    // The menu never scrolls sideways, so don't leave room at the bottom for
+    // a horizontal scrollbar while the vertical one is shown.
+    nk_style_push_vec2(ctx, &ctx->style.window.scrollbar_size, nk_vec2(ctx->style.window.scrollbar_size.x, 0.0f));
     if (nk_begin_titled(ctx, SDL_LIBRETRO_MENU_WINDOW_TITLE, title, bounds, flags)) {
         nk_console_render(menu->console);
     }
@@ -3567,6 +3571,7 @@ static void SDL_Libretro_MenuRenderWindow(SDL_LibretroMenu* menu, struct nk_rect
         layout->flags &= ~(nk_flags)NK_WINDOW_NO_SCROLLBAR;
     }
     nk_end(ctx);
+    nk_style_pop_vec2(ctx);
 }
 
 /**

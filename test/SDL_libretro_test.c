@@ -5074,6 +5074,16 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_Libretro_RenderMenu(menu);
         SDLTest_AssertCheck(menu->renderScale == defaultScale, "Returning to 2x restores the default render scale");
 
+        // The top level overflows the window, so it scrolls, without leaving
+        // room at the bottom for a horizontal scrollbar.
+        SDL_Libretro_UpdateMenu(menu);
+        struct nk_window* menuWindow = nk_window_find(menu->ctx, SDL_LIBRETRO_MENU_WINDOW_TITLE);
+        SDLTest_AssertCheck(menuWindow != NULL && (menuWindow->layout->flags & NK_WINDOW_NO_SCROLLBAR) == 0,
+            "The overflowing menu shows its scrollbar");
+        SDLTest_AssertCheck(menuWindow != NULL && menuWindow->layout->footer_height == 0.0f,
+            "The menu reserves no space for a horizontal scrollbar");
+        SDL_Libretro_RenderMenu(menu);
+
         // The frame contract fails safe when the calls come out of order.
         SDLTest_AssertCheck(menu->inputActive == true, "Input collects after RenderMenu");
         SDL_Libretro_UpdateMenu(menu);
@@ -5648,7 +5658,7 @@ static int SDLCALL test_Menu(void *arg) {
         // is between the top level's content and About's, so only About scrolls.
         SDL_SetWindowSize(window, 1280, 700);
         SDL_SyncWindow(window);
-        struct nk_window* menuWindow = nk_window_find(menu->ctx, SDL_LIBRETRO_MENU_WINDOW_TITLE);
+        menuWindow = nk_window_find(menu->ctx, SDL_LIBRETRO_MENU_WINDOW_TITLE);
         nk_console* aboutBack = menu->aboutButton->children[cvector_size(menu->aboutButton->children) - 1];
         SDL_Libretro_MenuSetActiveParent(menu, menu->aboutButton);
         nk_console_set_active_widget(aboutBack);
