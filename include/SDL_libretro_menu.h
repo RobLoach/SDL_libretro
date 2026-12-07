@@ -3552,13 +3552,15 @@ static void SDL_Libretro_MenuRenderWindow(SDL_LibretroMenu* menu, struct nk_rect
 
     // Hide the scrollbar while the page fits, as NK_WINDOW_SCROLL_AUTO_HIDE
     // does in nk_console_render_window().
-    nk_flags flags = NK_WINDOW_TITLE | NK_WINDOW_SCROLL_AUTO_HIDE | (data->scrollbar_required ? NK_WINDOW_NO_SCROLLBAR : 0);
+    nk_flags flags = NK_WINDOW_TITLE | NK_WINDOW_SCROLL_AUTO_HIDE | (data->scrollbar_hidden ? NK_WINDOW_NO_SCROLLBAR : 0);
     if (nk_begin_titled(ctx, SDL_LIBRETRO_MENU_WINDOW_TITLE, title, bounds, flags)) {
         nk_console_render(menu->console);
     }
+    // Measure to the bottom of the last row, against the height available without the scrollbar's footer.
     struct nk_panel* layout = ctx->current->layout;
-    data->scrollbar_required = (layout->at_y - layout->bounds.y) <= layout->bounds.h;
-    if (data->scrollbar_required) {
+    float content_h = layout->at_y + layout->row.height - ctx->style.window.spacing.y - layout->bounds.y;
+    data->scrollbar_hidden = content_h <= layout->bounds.h + layout->footer_height;
+    if (data->scrollbar_hidden) {
         layout->flags |= NK_WINDOW_NO_SCROLLBAR;
     }
     else {
