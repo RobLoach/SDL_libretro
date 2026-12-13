@@ -17,8 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         # Per entry: "cc" picks the compiler, "cflags" is passed as CFLAGS,
-        # "args" is appended to the CMake configure line, and "test: false"
-        # makes the job build-only.
+        # "args" is appended to the CMake configure line, and "build-only: true"
+        # skips the test step.
         include:
           - name: Linux GCC
             os: ubuntu-latest
@@ -77,7 +77,7 @@ jobs:
         run: cmake --build build --config Release
 
       - name: Test
-        if: matrix.test != false
+        if: ${{ !matrix.build-only }}
         run: ctest --test-dir build -C Release --output-on-failure
 
   # Build-only: the Emscripten demo is otherwise built just by the Docs
