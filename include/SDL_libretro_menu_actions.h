@@ -190,12 +190,28 @@ void SDL_Libretro_MenuLoadGame(SDL_LibretroMenu* menu, const char* path) {
 
 /**
  * @internal
+ * Save (or load) the state file of the loaded content, for the menu's Save
+ * State and Load State entries and hotkeys.
+ *
+ * @returns true when the state was saved or loaded.
+ */
+static bool SDL_Libretro_MenuStateFile(SDL_LibretroMenu* menu, bool save) {
+    char savePath[SDL_LIBRETRO_MAX_PATH];
+    // Loading falls back to the legacy name a zip-loaded game used to save under.
+    size_t length = save ? SDL_Libretro_GetSavePath(menu->lr, ".state", savePath, sizeof(savePath))
+                         : SDL_Libretro_GetSaveLoadPath(menu->lr, ".state", savePath, sizeof(savePath));
+    if (length == 0) {
+        return false;
+    }
+    return save ? SDL_Libretro_SaveState(menu->lr, savePath) : SDL_Libretro_LoadState(menu->lr, savePath);
+}
+
+/**
+ * @internal
  */
 static void SDL_Libretro_MenuSaveStateClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
-    char savePath[SDL_LIBRETRO_MAX_PATH];
-    if (SDL_Libretro_GetSavePath(menu->lr, ".state", savePath, sizeof(savePath)) > 0 &&
-        SDL_Libretro_SaveState(menu->lr, savePath)) {
+    if (SDL_Libretro_MenuStateFile(menu, true)) {
         nk_console_show_message(menu->console, "State saved");
     }
     else {
@@ -208,9 +224,7 @@ static void SDL_Libretro_MenuSaveStateClicked(SDL_LibretroMenu* menu, void* user
  */
 static void SDL_Libretro_MenuLoadStateClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
-    char savePath[SDL_LIBRETRO_MAX_PATH];
-    if (SDL_Libretro_GetSaveLoadPath(menu->lr, ".state", savePath, sizeof(savePath)) > 0 &&
-        SDL_Libretro_LoadState(menu->lr, savePath)) {
+    if (SDL_Libretro_MenuStateFile(menu, false)) {
         SDL_Libretro_SetMenuOpen(menu, false);
     }
     else {
