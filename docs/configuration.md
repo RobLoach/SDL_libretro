@@ -71,6 +71,8 @@ SDL_Libretro_RenderMenu(menu);
 SDL_RenderPresent(renderer);
 ```
 
+`SDL_Libretro_HandleMenuEvent()` returns `true` only for input it consumed: the hotkeys, and keyboard, text, mouse, gamepad, joystick, touch and pen input while the menu is open. Everything else returns `false` even with the menu open, so the application still sees quit and the other lifecycle events, window, display, render-device and audio-device events, device add/remove, clipboard and drops. The renderer's scale (`SDL_SetRenderScale()`) is left as the application set it.
+
 `SDL_Libretro_HandleMenuEvent()` also runs the hotkeys, which can be rebound in Settings > Hot Keys, or with `SDL_Libretro_SetMenuHotkey()` and `SDL_Libretro_SetMenuHotkeyButton()`. Rebinding a key or button unbinds any other hotkey on it, and the bindings are saved to the config (`hotkey_savestate`, `hotkey_savestate_gamepad`, and so on).
 
 | Hotkey | Default |
