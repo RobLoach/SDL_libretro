@@ -456,7 +456,9 @@ static bool SDL_Libretro_PhysFS_PeekContent(SDL_Libretro* lr, const char* path, 
 
     // A private mount point keeps any running game's mount intact.
     const char* peekMount = SDL_LIBRETRO_PHYSFS_MOUNT_POINT "_peek";
-    if (!SDL_PhysFS_Mount(path, peekMount)) {
+    // PhysFS reports success for a path that's already mounted; one mounted
+    // by someone else isn't at the peek mount point, nor this context's to unmount.
+    if (PHYSFS_getMountPoint(path) != NULL || !SDL_PhysFS_Mount(path, peekMount)) {
         return false;
     }
     bool found = SDL_Libretro_PhysFS_PickContent(lr, peekMount, path, validExts, dst, dstSize);
@@ -494,6 +496,13 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
     bool coreTakesZip = SDL_Libretro_IsCoreReady(lr) &&
         (lr->core.blockExtract || SDL_Libretro_ExtensionInList("zip", lr->core.validExtensions));
     if (SDL_Libretro_PhysFS_Init(lr) && !coreTakesZip) {
+        // PhysFS reports success for a path that's already mounted, by another
+        // context or the application, without taking `data`; and that mount
+        // isn't this context's to unmount.
+        if (PHYSFS_getMountPoint(gamePath) != NULL) {
+            SDL_free(data);
+            return SDL_SetError("[SDL_Libretro] Cannot load '%s': it is already mounted in PhysFS", gamePath);
+        }
         if (data) {
             // PhysFS frees the buffer with SDL_free() when it's unmounted.
             mounted = PHYSFS_mountMemory(data, (PHYSFS_uint64)size, SDL_free, gamePath, SDL_LIBRETRO_PHYSFS_MOUNT_POINT, 1) != 0;
@@ -631,8 +640,10 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
  * @param gamePath the OS path of the content or archive. May be NULL for a
  *                 content-less core load.
  * @returns true when the game loaded, false on failure, including when lr is
- *          NULL, no suitable content is found inside the archive, or no core
- *          can run it; call SDL_GetError() for more information.
+ *          NULL, no suitable content is found inside the archive, no core can
+ *          run it, or the archive is already mounted in PhysFS by another
+ *          context or the application; call SDL_GetError() for more
+ *          information.
  *
  * @see SDL_Libretro_LoadGame()
  */
