@@ -224,12 +224,9 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
 
     // Copy the argument first: it may point into the state of the loaded core
     // (its name or path), which the unload below clears.
-    char coreArg[SDL_LIBRETRO_MAX_PATH];
-    if (SDL_strlcpy(coreArg, core, sizeof(coreArg)) >= sizeof(coreArg)) {
-        SDL_SetError("[SDL_Libretro] Core path is too long");
-        return false;
-    }
-    core = coreArg;
+    char* coreCopy = SDL_strdup(core);
+    if (!coreCopy) return false;
+    core = coreCopy;
 
     // Make sure the old core is unloaded.
     SDL_Libretro_UnloadCore(lr);
@@ -252,8 +249,11 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     lr->core.symbols.handle = SDL_LoadObject(core);
     if (!lr->core.symbols.handle) {
         SDL_SetError("[SDL_Libretro] Failed to load core '%s': %s", core, SDL_GetError());
+        SDL_free(coreCopy);
         return false;
     }
+    SDL_strlcpy(lr->core.corePath, core, sizeof(lr->core.corePath));
+    SDL_free(coreCopy);
 
     // Verify core API version.
     LOAD_SYM(retro_api_version);
@@ -290,8 +290,6 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     LOAD_SYM(retro_get_region);
     LOAD_SYM(retro_get_memory_data);
     LOAD_SYM(retro_get_memory_size);
-
-    SDL_strlcpy(lr->core.corePath, core, sizeof(lr->core.corePath));
 
     // Default to normal speed for the freshly loaded core (lr->core was zeroed
     // above, so speed does not carry over from a previously loaded core).
@@ -373,10 +371,11 @@ void SDL_Libretro_UnloadCore(SDL_Libretro* lr) {
 
     SDL_memset(&lr->core, 0, sizeof(lr->core));
     SDL_Libretro_ResetPortDevices(lr);
+    lr->coreGeneration++;
+
+    SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core unloaded");
 
     if (hadCore) {
-        lr->coreGeneration++;
-        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core unloaded");
         SDL_Libretro_PushEvent(lr, SDL_EVENT_LIBRETRO_CORE_UNLOADED, NULL);
     }
 }

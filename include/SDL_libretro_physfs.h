@@ -507,7 +507,7 @@ static bool SDL_Libretro_PhysFS_LoadRaw(SDL_Libretro* lr, const char* gamePath, 
         return SDL_Libretro_LoadGameFile(lr, gamePath);
     }
     SDL_IOStream* io = SDL_IOFromConstMem(data, size);
-    return io != NULL && SDL_Libretro_LoadGame_IO(lr, io, gamePath, true);
+    return io != NULL && SDL_Libretro_LoadGameStream(lr, io, gamePath, true);
 }
 
 /**
