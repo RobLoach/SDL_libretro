@@ -654,8 +654,9 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
 /**
  * Call this function within the SDL_PollEvent() loop to ensure libretro knows of important events.
  *
- * Tracks the mouse, opens and closes gamepads as they're connected, and
- * forwards keyboard events to cores that listen for them.
+ * Tracks the mouse, opens and closes gamepads as they're connected,
+ * forwards keyboard events to cores that listen for them, and rebuilds the
+ * frame texture when the render device is reset.
  *
  * @param lr the libretro context.
  * @param event the event to handle.
@@ -737,6 +738,13 @@ void SDL_Libretro_HandleEvent(SDL_Libretro* lr, const SDL_Event* event) {
                 }
 
                 lr->core.keyboard_event(down, retrokey, character, modmask);
+            }
+            break;
+        }
+        case SDL_EVENT_RENDER_DEVICE_RESET: {
+            // The device reset invalidated every texture, so rebuild ours; the next frame fills it.
+            if (lr->core.gameLoaded && lr->renderer && (!lr->window || event->render.windowID == SDL_GetWindowID(lr->window))) {
+                SDL_Libretro_InitVideo(lr);
             }
             break;
         }

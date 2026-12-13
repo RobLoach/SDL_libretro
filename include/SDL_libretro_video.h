@@ -95,6 +95,9 @@ static void SDL_Libretro_VideoRefresh(const void* data, unsigned width, unsigned
     // A hardware-rendered core signals its frame via this sentinel rather than a real pointer; we're software-only, so there's nothing to copy.
     if (data == RETRO_HW_FRAME_BUFFER_VALID) return;
 
+    // An empty frame has nothing to copy, and must not be taken as a new frame size.
+    if (width == 0 || height == 0) return;
+
     // Rebuild the texture when the core's frame dimensions change.
     if (width != lr->core.width || height != lr->core.height) {
         lr->core.width = width;
@@ -119,11 +122,12 @@ static void SDL_Libretro_VideoRefresh(const void* data, unsigned width, unsigned
         return;
     }
 
-    // The core's `pitch` and the texture's locked pitch can differ, so copy row by row.
+    // Only the visible pixels of a row are copied, as either pitch may carry padding the other side doesn't have.
     const Uint8* src = (const Uint8*)data;
     Uint8* dst = (Uint8*)pixels;
-    size_t rowBytes = pitch < (size_t)lockPitch ? pitch : (size_t)lockPitch;
-    if (pitch == (size_t)lockPitch) {
+    size_t rowBytes = (size_t)width * SDL_BYTESPERPIXEL(SDL_Libretro_GetTextureFormat(lr->core.pixelFormat));
+    rowBytes = SDL_min(rowBytes, SDL_min(pitch, (size_t)lockPitch));
+    if (pitch == (size_t)lockPitch && rowBytes == pitch) {
         // The strides match, so we can do a straight copy.
         SDL_memcpy(dst, src, rowBytes * height);
     }
@@ -180,8 +184,9 @@ SDL_Renderer* SDL_Libretro_GetRenderer(const SDL_Libretro* lr) {
  * Get the streaming texture that holds the core's most recent video frame.
  *
  * The texture is owned by the libretro context; do not destroy it. It is
- * recreated when the core's frame size changes, the renderer changes, or a new
- * game is loaded, so fetch it again rather than caching the pointer.
+ * recreated when the core's frame size changes, the renderer changes or its
+ * device is reset, or a new game is loaded, so fetch it again rather than
+ * caching the pointer.
  *
  * @param lr the libretro context.
  * @returns the frame texture, or NULL if no video has been initialized yet.
@@ -255,8 +260,10 @@ bool SDL_Libretro_SaveScreenshot(const SDL_Libretro* lr, const char* path) {
  * Shrink `*rect` from the available area to the on-screen rectangle.
  *
  * Letterboxed to the aspect ratio, inverted for a 90/270 turn when
- * `rotated`. Considers the integer-scale mode, snapped to a whole
- * multiple of the native size.
+ * `rotated`. In the integer-scale mode, the on-screen height is snapped
+ * down to a whole multiple of the native size and the width follows the
+ * aspect ratio; an area smaller than the native frame keeps the plain
+ * aspect fit.
  */
 static void SDL_Libretro_FitRect(const SDL_Libretro* lr, SDL_FRect* rect, bool rotated) {
     SDL_FRect avail = *rect;
@@ -283,18 +290,23 @@ static void SDL_Libretro_FitRect(const SDL_Libretro* lr, SDL_FRect* rect, bool r
         }
     }
 
-    // Integer scaling: a quarter turn maps the core's width to the vertical
-    // extent and its height to the horizontal.
-    if (lr->fitMode == SDL_LIBRETRO_FIT_INTEGER && lr->core.width > 0 && lr->core.height > 0) {
-        float coreW = rotated ? (float)lr->core.height : (float)lr->core.width;
+    // Integer scaling: snap the on-screen height (the core's width on a quarter
+    // turn) down to a whole multiple of the native size, and derive the width
+    // from the aspect ratio so non-square pixels keep their shape. The small
+    // bias absorbs the rounding of the letterbox above.
+    if (lr->fitMode == SDL_LIBRETRO_FIT_INTEGER && aspect > 0.0f && lr->core.width > 0 && lr->core.height > 0) {
         float coreH = rotated ? (float)lr->core.width : (float)lr->core.height;
-        int scale = SDL_max(1, SDL_min((int)(rect->w / coreW), (int)(rect->h / coreH)));
-        float w = coreW * (float)scale;
-        float h = coreH * (float)scale;
-        rect->x += (rect->w - w) * 0.5f;
-        rect->y += (rect->h - h) * 0.5f;
-        rect->w = w;
-        rect->h = h;
+        int scale = (int)(rect->h / coreH + 0.001f);
+
+        // An area smaller than the native frame keeps the aspect fit rather than overflowing it.
+        if (scale >= 1) {
+            float h = SDL_min(coreH * (float)scale, rect->h);
+            float w = SDL_min(h * aspect, rect->w);
+            rect->x += (rect->w - w) * 0.5f;
+            rect->y += (rect->h - h) * 0.5f;
+            rect->w = w;
+            rect->h = h;
+        }
     }
 }
 

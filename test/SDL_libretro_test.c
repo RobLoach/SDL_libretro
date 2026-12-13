@@ -3728,6 +3728,132 @@ static int SDLCALL test_Rotation(void *arg) {
 #endif
 }
 
+#ifdef TEST_CORE_PATH
+// A retro_run() that acquires the software framebuffer and then skips the video callback.
+static bool acquireOnlyRunGotFramebuffer;
+static void acquireOnlyRun(void) {
+    struct retro_framebuffer fb;
+    SDL_zero(fb);
+    fb.width = 320;
+    fb.height = 240;
+    fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+    acquireOnlyRunGotFramebuffer = SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb);
+}
+#endif
+
+static int SDLCALL test_VideoEdgeCases(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetRenderer(lr, renderer);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDL_Libretro_LoadGame(lr, NULL); // 320x240 (4:3) core, no content
+
+    // --- Integer fit keeps the aspect ratio and stays inside the area ---
+    SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_INTEGER);
+
+    // 320x240 into 700x500: 2x the height, centered.
+    SDL_FRect rect = { 0.0f, 0.0f, 700.0f, 500.0f };
+    SDL_Libretro_FitRect(lr, &rect, false);
+    SDLTest_AssertCheck(SDL_fabsf(rect.w - 640.0f) < 0.01f && SDL_fabsf(rect.h - 480.0f) < 0.01f &&
+        SDL_fabsf(rect.x - 30.0f) < 0.01f && SDL_fabsf(rect.y - 10.0f) < 0.01f,
+        "Integer fit is 2x and centered, got %g,%g %gx%g", rect.x, rect.y, rect.w, rect.h);
+
+    // An exact multiple isn't lost to rounding.
+    rect = (SDL_FRect){ 0.0f, 0.0f, 960.0f, 720.0f };
+    SDL_Libretro_FitRect(lr, &rect, false);
+    SDLTest_AssertCheck(SDL_fabsf(rect.w - 960.0f) < 0.01f && SDL_fabsf(rect.h - 720.0f) < 0.01f,
+        "Integer fit fills an exact 3x area, got %gx%g", rect.w, rect.h);
+
+    // An area smaller than the native frame falls back to the aspect fit.
+    rect = (SDL_FRect){ 10.0f, 20.0f, 100.0f, 100.0f };
+    SDL_Libretro_FitRect(lr, &rect, false);
+    SDLTest_AssertCheck(SDL_fabsf(rect.w - 100.0f) < 0.01f && SDL_fabsf(rect.h - 75.0f) < 0.01f,
+        "Integer fit below 1x is the aspect fit, got %gx%g", rect.w, rect.h);
+    SDLTest_AssertCheck(rect.x >= 10.0f && rect.y >= 20.0f && rect.x + rect.w <= 110.01f && rect.y + rect.h <= 120.01f,
+        "Integer fit below 1x stays within the area, got %g,%g %gx%g", rect.x, rect.y, rect.w, rect.h);
+
+    // A quarter turn snaps the core's width, which is the on-screen height.
+    rect = (SDL_FRect){ 0.0f, 0.0f, 500.0f, 700.0f };
+    SDL_Libretro_FitRect(lr, &rect, true);
+    SDLTest_AssertCheck(SDL_fabsf(rect.w - 480.0f) < 0.01f && SDL_fabsf(rect.h - 640.0f) < 0.01f,
+        "Rotated integer fit is 480x640, got %gx%g", rect.w, rect.h);
+
+    // Non-square pixels: a 640x240 frame shown at 4:3 keeps 4:3.
+    lr->core.width = 640;
+    rect = (SDL_FRect){ 0.0f, 0.0f, 1280.0f, 960.0f };
+    SDL_Libretro_FitRect(lr, &rect, false);
+    SDLTest_AssertCheck(SDL_fabsf(rect.w - 1280.0f) < 0.01f && SDL_fabsf(rect.h - 960.0f) < 0.01f,
+        "Integer fit keeps a 4:3 aspect for a 640x240 frame, got %gx%g", rect.w, rect.h);
+    lr->core.width = 320;
+    SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_ASPECT);
+
+    // --- A zero-size frame is ignored ---
+    Uint16* frame = (Uint16*)SDL_calloc(320 * 240, sizeof(Uint16));
+    SDL_Texture* texture = SDL_Libretro_GetTexture(lr);
+    SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR); // Marks this texture; a rebuilt one is NEAREST.
+    SDL_ScaleMode scaleMode = SDL_SCALEMODE_NEAREST;
+    SDL_Libretro_VideoRefresh(frame, 0, 240, 0);
+    SDL_Libretro_VideoRefresh(frame, 320, 0, 320 * sizeof(Uint16));
+    int w = 0, h = 0;
+    SDL_Libretro_GetSize(lr, &w, &h);
+    SDLTest_AssertCheck(w == 320 && h == 240, "Zero-size frame keeps the frame size, got %dx%d", w, h);
+    SDLTest_AssertCheck(lr->core.reportedWidth == 320 && lr->core.reportedHeight == 240, "Zero-size frame reports no geometry change");
+    SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) != NULL && SDL_GetTextureScaleMode(SDL_Libretro_GetTexture(lr), &scaleMode) && scaleMode == SDL_SCALEMODE_LINEAR,
+        "Zero-size frame keeps the texture");
+    SDL_free(frame);
+
+    // --- A padded pitch reads only the visible pixels of each row ---
+    // The buffer ends right after the last row's pixels, so reading its padding is out of bounds.
+    size_t paddedPitch = (320 + 16) * sizeof(Uint16);
+    Uint8* padded = (Uint8*)SDL_calloc(1, paddedPitch * 239 + 320 * sizeof(Uint16));
+    SDL_Libretro_VideoRefresh(padded, 320, 240, paddedPitch);
+    SDL_free(padded);
+    SDLTest_AssertPass("Padded pitch frame copied");
+
+    // --- A software framebuffer the core never presents is unlocked after the frame ---
+    void (*run)(void) = lr->core.symbols.retro_run;
+    lr->core.symbols.retro_run = acquireOnlyRun;
+    acquireOnlyRunGotFramebuffer = false;
+    SDL_Libretro_Tick(lr, 0);
+    lr->core.symbols.retro_run = run;
+    SDLTest_AssertCheck(acquireOnlyRunGotFramebuffer, "Core acquired the software framebuffer");
+    SDLTest_AssertCheck(lr->core.softwareFramebufferPixels == NULL, "Framebuffer lock released after retro_run()");
+    SDLTest_AssertCheck(SDL_Libretro_Render(lr, renderer, NULL), "Render after an unpresented framebuffer");
+
+    // --- A render device reset rebuilds the frame texture ---
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_EVENT_RENDER_DEVICE_RESET;
+    event.render.windowID = SDL_GetWindowID(window);
+    SDL_Libretro_HandleEvent(lr, &event);
+    SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) != NULL && SDL_GetTextureScaleMode(SDL_Libretro_GetTexture(lr), &scaleMode) && scaleMode == SDL_SCALEMODE_NEAREST,
+        "Device reset rebuilds the texture");
+
+    // A reset of another window's device leaves it alone.
+    texture = SDL_Libretro_GetTexture(lr);
+    SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+    event.render.windowID = SDL_GetWindowID(window) + 1;
+    SDL_Libretro_HandleEvent(lr, &event);
+    SDLTest_AssertCheck(SDL_GetTextureScaleMode(SDL_Libretro_GetTexture(lr), &scaleMode) && scaleMode == SDL_SCALEMODE_LINEAR,
+        "Device reset of another window keeps the texture");
+
+    SDL_Libretro_Destroy(lr);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_PortDeviceOnLoad(void *arg) {
     (void)arg;
 #ifndef TEST_CORE_PATH
@@ -6062,6 +6188,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_LoadGameNoRenderer, "Load game without a renderer, attach one later"),
     LIBRETRO_TEST_CASE(test_SetRenderer,       "SetRenderer NULL handling and renderer swap rebuild"),
     LIBRETRO_TEST_CASE(test_Rotation,          "Rotation-aware fit rect and pointer mapping"),
+    LIBRETRO_TEST_CASE(test_VideoEdgeCases,    "Integer fit, empty frames, framebuffer lock and device reset"),
     LIBRETRO_TEST_CASE(test_MouseMotion,       "Mouse deltas come from relative motion events"),
     LIBRETRO_TEST_CASE(test_MousePort,         "Mouse, pointer, and lightgun answer one port"),
     LIBRETRO_TEST_CASE(test_InputDescriptorCopy, "Input descriptors and controller info are deep-copied"),

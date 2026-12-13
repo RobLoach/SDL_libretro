@@ -1561,6 +1561,9 @@ static void SDL_Libretro_Tick(SDL_Libretro* lr, retro_usec_t frameTimeUsec) {
     lr->core.symbols.retro_run();
     lr->core.frameRun = true;
 
+    // A core that acquired the software framebuffer but skipped the video callback must not leave the texture locked.
+    SDL_Libretro_ReleaseSoftwareFramebuffer(lr);
+
     // Push this frame's leftover retro_audio_sample() frames now, rather than holding them until the next frame.
     SDL_Libretro_FlushSingleSamples(lr);
 
