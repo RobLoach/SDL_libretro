@@ -5279,7 +5279,105 @@ static int SDLCALL test_VFSTruncate(void *arg) {
     SDLTest_AssertCheck(data != NULL && size == 7 && SDL_memcmp(data, "0123456", 7) == 0, "File on disk is '0123456'");
     SDL_free(data);
 
+    // A write-only handle can shrink the file it just wrote (save then truncate).
+    h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_Write(h, "abcdefgh", 8) == 8, "Write-only handle wrote 8 bytes");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Truncate(h, 5) == 0, "Write-only shrink to 5 succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Tell(h) == 5, "Position clamped to 5");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Write(h, "XY", 2) == 2, "Write after write-only shrink succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Truncate(h, 9) == 0, "Write-only grow to 9 succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Close(h) == 0, "Close succeeds");
+    data = (char*)SDL_LoadFile(path, &size);
+    SDLTest_AssertCheck(data != NULL && size == 9 && SDL_memcmp(data, "abcdeXY\0\0", 9) == 0, "File on disk is 'abcdeXY' padded to 9");
+    SDL_free(data);
+
+    // Bytes read ahead before the shrink are not served after it.
+    SDL_SaveFile(path, "0123456789", 10);
+    h = SDL_Libretro_VFS_Open(path, mode, 0);
+    char ahead[16];
+    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_Read(h, ahead, 2) == 2, "Read 2 bytes before the shrink");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Truncate(h, 4) == 0, "Shrink to 4 succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Tell(h) == 2, "Position 2 preserved");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Read(h, ahead, sizeof(ahead)) == 2 && SDL_memcmp(ahead, "23", 2) == 0, "Only the 2 remaining bytes are read");
+    SDL_Libretro_VFS_Close(h);
+
+    // The rewrite fallback (no resizable native handle) also works on a
+    // write-only handle, and leaves no temp file behind.
+    h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_Write(h, "abcdefgh", 8) == 8, "Write-only handle wrote 8 bytes");
+    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_TruncateRewrite(h, 3, 8) == true, "Rewrite shrink to 3 succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Size(h) == 3, "Size is 3 after rewrite shrink");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Seek(h, 0, RETRO_VFS_SEEK_POSITION_END) == 0 && SDL_Libretro_VFS_Write(h, "Q", 1) == 1, "Write after rewrite shrink succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_TruncateRewrite(h, 6, 4) == true, "Rewrite grow to 6 succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Close(h) == 0, "Close succeeds");
+    data = (char*)SDL_LoadFile(path, &size);
+    SDLTest_AssertCheck(data != NULL && size == 6 && SDL_memcmp(data, "abcQ\0\0", 6) == 0, "File on disk is 'abcQ' padded to 6");
+    SDL_free(data);
+    SDLTest_AssertCheck(SDL_GetPathInfo(tmpPath, NULL) == false, "No temp file left behind");
+
     SDL_RemovePath(path);
+    return TEST_COMPLETED;
+#endif
+}
+
+static int SDLCALL test_VFSContract(void *arg) {
+    (void)arg;
+#ifdef SDL_LIBRETRO_DISABLE_VFS
+    return TEST_SKIPPED;
+#else
+    char dir[1024], path[1024], sub[1024];
+    SDL_snprintf(dir, sizeof(dir), "%stest_vfs_contract", SDL_GetBasePath());
+    SDL_snprintf(path, sizeof(path), "%s/file.bin", dir);
+    SDL_snprintf(sub, sizeof(sub), "%s/sub", dir);
+    SDL_RemovePath(path);
+    SDL_RemovePath(sub);
+    SDL_RemovePath(dir);
+
+    // mkdir: 0 when created, -2 only when a directory is already there.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Mkdir(dir) == 0, "mkdir creates the directory");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Mkdir(dir) == -2, "mkdir on an existing directory returns -2");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Mkdir(sub) == 0, "mkdir creates the subdirectory");
+
+    // UPDATE_EXISTING never creates a missing file, with or without read access.
+    struct retro_vfs_file_handle* h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+    SDLTest_AssertCheck(h == NULL, "WRITE|UPDATE_EXISTING fails on a missing file");
+    if (h) SDL_Libretro_VFS_Close(h);
+    h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+    SDLTest_AssertCheck(h == NULL, "READ_WRITE|UPDATE_EXISTING fails on a missing file");
+    if (h) SDL_Libretro_VFS_Close(h);
+    SDLTest_AssertCheck(SDL_GetPathInfo(path, NULL) == false, "No file was created");
+
+    // Without UPDATE_EXISTING the file is created, and UPDATE_EXISTING then keeps its contents.
+    h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_Write(h, "0123", 4) == 4, "WRITE creates the file");
+    if (h) SDL_Libretro_VFS_Close(h);
+    h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_Size(h) == 4, "WRITE|UPDATE_EXISTING keeps the contents");
+    if (h) SDL_Libretro_VFS_Close(h);
+
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Mkdir(path) == -1, "mkdir over a regular file returns -1");
+
+    // Directory entries report their type.
+    struct retro_vfs_dir_handle* d = SDL_Libretro_VFS_Opendir(dir, false);
+    SDLTest_AssertCheck(d != NULL, "opendir succeeded");
+    int seen = 0;
+    while (d && SDL_Libretro_VFS_Readdir(d)) {
+        const char* name = SDL_Libretro_VFS_DirentGetName(d);
+        if (SDL_strcmp(name, "sub") == 0) {
+            SDLTest_AssertCheck(SDL_Libretro_VFS_DirentIsDir(d) == true, "'sub' is a directory");
+            seen++;
+        }
+        else if (SDL_strcmp(name, "file.bin") == 0) {
+            SDLTest_AssertCheck(SDL_Libretro_VFS_DirentIsDir(d) == false, "'file.bin' is not a directory");
+            seen++;
+        }
+    }
+    SDLTest_AssertCheck(seen == 2, "Both entries were listed");
+    if (d) SDL_Libretro_VFS_Closedir(d);
+
+    SDL_RemovePath(path);
+    SDL_RemovePath(sub);
+    SDL_RemovePath(dir);
     return TEST_COMPLETED;
 #endif
 }
@@ -6987,6 +7085,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_Cheats,           "Cheat set/reset with and without core"),
     LIBRETRO_TEST_CASE(test_OSD,              "OSD message push, query, duplicate, and clear"),
     LIBRETRO_TEST_CASE(test_VFSTruncate,      "VFS truncate keeps the handle usable"),
+    LIBRETRO_TEST_CASE(test_VFSContract,      "VFS open, mkdir and opendir follow the contract"),
     LIBRETRO_TEST_CASE(test_SetVFS,           "SetVFS overrides and PhysFS_Init routing"),
     LIBRETRO_TEST_CASE(test_Events,           "SDL event pushes: env dispatch, watches, and lifecycle"),
     LIBRETRO_TEST_CASE(test_EventsUnhandled,  "Unhandled env commands warn once and stay claimable"),
