@@ -3287,6 +3287,31 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
     SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "Unchanged SRAM isn't saved again");
     test_fakeTicksNS = 0;
 
+#ifdef TEST_FULLPATH_ZIP_PATH
+    // A zip's save used to be named after the file inside it ("game.vfs"). One
+    // left from then still loads, and is saved under the archive's name.
+    char legacyPath[1024], archivePath[1024];
+    SDL_snprintf(legacyPath, sizeof(legacyPath), "%s/game.srm", saveDir);
+    SDL_snprintf(archivePath, sizeof(archivePath), "%s/test_fullpath.srm", saveDir);
+    SDL_RemovePath(archivePath);
+    SDL_SaveFile(legacyPath, "OLD!", 4);
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds");
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "OLD!", 4) == 0, "SRAM saved under the inner file's name is restored");
+    if (sram && size >= 4) SDL_memcpy(sram, "NEW!", 4);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_GetPathInfo(archivePath, NULL), "SRAM is saved under the archive's name");
+
+    // The archive's own save wins once there is one.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds again");
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "NEW!", 4) == 0, "The archive's save is preferred over the older one");
+    SDL_Libretro_UnloadGame(lr);
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDL_RemovePath(legacyPath);
+    SDL_RemovePath(archivePath);
+#endif
+
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath(srmPath);
     SDL_RemovePath(saveDir);
