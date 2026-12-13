@@ -440,6 +440,14 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
     static const struct retro_memory_map mmap = { mmap_desc, 1 };
     if (environ_cb) environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, (void *)&mmap);
 
+    // Content named "fail_shutdown" is rejected after asking to shut down, so
+    // tests can check that nothing from a failed load is left behind.
+    if (game && game->path && strstr(game->path, "fail_shutdown")) {
+        if (environ_cb) environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+        game_loaded = false;
+        return false;
+    }
+
     // "fopen.vfs" stands in for the files a VFS-aware core still opens with
     // plain stdio: it only loads from a real file, never from a virtual path.
     const char *base = (game && game->path) ? strrchr(game->path, '/') : NULL;

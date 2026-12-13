@@ -38,11 +38,6 @@ static void SDL_Libretro_ResetPortDevices(SDL_Libretro* lr) {
     } while (0)
 
 /**
- * Builds a libretro context.
- *
- * @see SDL_Libretro_LoadCore()
- */
-/**
  * @internal
  * Reserves the fixed SDL_EVENT_LIBRETRO range with SDL_RegisterEvents(), once
  * per process, so events the application registers afterwards can't collide
@@ -227,6 +222,15 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
         return false;
     }
 
+    // Copy the argument first: it may point into the state of the loaded core
+    // (its name or path), which the unload below clears.
+    char coreArg[SDL_LIBRETRO_MAX_PATH];
+    if (SDL_strlcpy(coreArg, core, sizeof(coreArg)) >= sizeof(coreArg)) {
+        SDL_SetError("[SDL_Libretro] Core path is too long");
+        return false;
+    }
+    core = coreArg;
+
     // Make sure the old core is unloaded.
     SDL_Libretro_UnloadCore(lr);
 
@@ -301,7 +305,13 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     lr->core.symbols.retro_get_system_info(&sysinfo);
     SDL_strlcpy(lr->core.libraryName, sysinfo.library_name ? sysinfo.library_name : "", sizeof(lr->core.libraryName));
     SDL_strlcpy(lr->core.libraryVersion, sysinfo.library_version ? sysinfo.library_version : "", sizeof(lr->core.libraryVersion));
-    SDL_strlcpy(lr->core.validExtensions, sysinfo.valid_extensions ? sysinfo.valid_extensions : "", sizeof(lr->core.validExtensions));
+    lr->core.validExtensions = SDL_strdup(sysinfo.valid_extensions ? sysinfo.valid_extensions : "");
+    if (!lr->core.validExtensions) {
+        SDL_UnloadObject(lr->core.symbols.handle);
+        SDL_memset(&lr->core, 0, sizeof(lr->core));
+        SDL_Libretro_ResetPortDevices(lr);
+        return false;
+    }
     lr->core.needFullpath = sysinfo.need_fullpath;
     lr->core.blockExtract = sysinfo.block_extract;
 
@@ -359,14 +369,14 @@ void SDL_Libretro_UnloadCore(SDL_Libretro* lr) {
     SDL_Libretro_FreeContentInfoOverrides(lr);
     SDL_Libretro_FreeSubsystems(lr);
     SDL_Libretro_StopRumble(lr);
+    SDL_free(lr->core.validExtensions);
 
     SDL_memset(&lr->core, 0, sizeof(lr->core));
     SDL_Libretro_ResetPortDevices(lr);
-    lr->coreGeneration++;
-
-    SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core unloaded");
 
     if (hadCore) {
+        lr->coreGeneration++;
+        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core unloaded");
         SDL_Libretro_PushEvent(lr, SDL_EVENT_LIBRETRO_CORE_UNLOADED, NULL);
     }
 }

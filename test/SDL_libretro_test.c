@@ -458,6 +458,33 @@ static int SDLCALL test_CoreForFolder(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/tetris.gb", "/roms/Nintendo - Game Boy/tetris.zip", cores, &best) == 3 &&
         best == 1 && cores[0] == &lr->coreLibrary[1], "The folder narrows an archive match, best %d", best);
 
+    // An auto-selected core makes way when later content isn't in its valid
+    // extensions (the test core's are "txt|vfs|cue") and another core takes it.
+    const char* gbRom = "/tmp/sdl_libretro_folder_cores/tetris.gb";
+    const char* gbcRom = "/tmp/sdl_libretro_folder_cores/zelda.gbc";
+    SDL_SaveFile(gbRom, "GB", 2);
+    SDL_SaveFile(gbcRom, "GBC", 3);
+    SDL_Libretro_UnloadCore(lr);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbRom) == true, "LoadGame picks a core for .gb");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0 && lr->core.autoSelected, "The .gb core is auto-selected, got '%s'", lr->core.corePath);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbRom) == true, "LoadGame reloads the .gb content");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0, "The library's first choice stays loaded, got '%s'", lr->core.corePath);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, "/tmp/sdl_libretro_folder_cores/missing.gbc") == false, "Missing .gbc content fails");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) && SDL_strcmp(lr->core.corePath, acore) == 0, "Missing content keeps the core and its game");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbcRom) == true, "LoadGame picks a core again for .gbc");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, gcore) == 0, "The .gbc content went to its own core, got '%s'", lr->core.corePath);
+    SDL_IOStream* gbIO = SDL_IOFromConstMem("GBA", 3);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame_IO(lr, gbIO, "metroid.gba", true) == true, "LoadGame_IO picks a core again for .gba");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0, "The .gba stream went to its own core, got '%s'", lr->core.corePath);
+
+    // A core the application loaded is handed whatever it's given.
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, acore) == true && !lr->core.autoSelected, "Explicit core load");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbcRom) == true, "LoadGame hands .gbc to the explicit core");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0, "The explicit core stays loaded, got '%s'", lr->core.corePath);
+    SDL_Libretro_UnloadCore(lr);
+    SDL_RemovePath(gbRom);
+    SDL_RemovePath(gbcRom);
+
     // Neither matches.
     SDL_ClearError();
     SDLTest_AssertCheck(SDL_Libretro_LoadCoreForGame(lr, "/roms/Sega - Mega Drive - Genesis/sonic.bin", NULL) == NULL, "No core for an unknown extension and folder");
@@ -2081,6 +2108,17 @@ static int SDLCALL test_LoadCore(void *arg) {
     char buf[256];
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", buf, sizeof(buf)) > 0, "GetSavePath uses core name before a game loads");
 
+    // The argument may point into the loaded core's own state, which the
+    // unload inside LoadCore clears.
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, lr->core.corePath) == true, "LoadCore reloads from the loaded core's own path");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, TEST_CORE_PATH) == 0, "The reloaded core keeps its path, got '%s'", lr->core.corePath);
+
+    // Unloading with no core loaded changes nothing.
+    SDL_Libretro_UnloadCore(lr);
+    unsigned generation = lr->coreGeneration;
+    SDL_Libretro_UnloadCore(lr);
+    SDLTest_AssertCheck(lr->coreGeneration == generation, "UnloadCore without a core keeps the core generation");
+
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath("/tmp/sdl_libretro_test_saves");
     SDL_RemovePath("/tmp/sdl_libretro_test_system");
@@ -2774,6 +2812,25 @@ static int SDLCALL test_LoadGameFailure(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true,
         "LoadGame succeeds after a prior failure");
 
+    // What the core set up while rejecting content doesn't outlive the load:
+    // the test core registers a memory map and asks to shut down first.
+    SDL_Libretro_UnloadGame(lr);
+    const char* rejected = "/tmp/sdl_libretro_fail_shutdown.txt";
+    SDLTest_AssertCheck(SDL_SaveFile(rejected, "REJECT", 6) == true, "Rejected content created");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, rejected) == false, "The core rejects the content");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == false, "Game not ready after the core rejected it");
+    SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "A shutdown request from the failed load is dropped");
+    SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapCount(lr) == 0, "The failed load's memory map is dropped");
+    SDL_RemovePath(rejected);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds after the core rejected content");
+    SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "The new game runs");
+
+    // A shutdown request made with no game loaded isn't for the next game.
+    SDL_Libretro_UnloadGame(lr);
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds after a stale shutdown request");
+    SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "Loading a game clears a stale shutdown request");
+
     // A load that can't work leaves the running game alone, whether the core
     // wants the bytes (.txt) or the path (.vfs).
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, "definitely_missing.txt") == false, "Missing data content fails");
@@ -2914,6 +2971,18 @@ static int SDLCALL test_LoadGameIOFullpath(void *arg) {
     SDLTest_AssertCheck(SDL_GetPathInfo(spillPath, &info) == false, "Spilled file removed on unload");
     SDLTest_AssertCheck(SDL_GetPathInfo(keepPath, &info) == true, "Pre-existing temp file untouched");
     SDL_RemovePath(keepPath);
+
+    // Reloading the same content while it runs reuses the original file name
+    // rather than uniquifying around the running game's own temp file.
+    io = SDL_IOFromConstMem(bytes, sizeof(bytes));
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame_IO(lr, io, "some/dir/test_io_content.vfs", true) == true, "Spilled load with the name free");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempPath, keepPath) == 0, "Temp path is '%s', got '%s'", keepPath, lr->core.contentTempPath);
+    io = SDL_IOFromConstMem(bytes, sizeof(bytes));
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame_IO(lr, io, "some/dir/test_io_content.vfs", true) == true, "Reload of the running spilled content");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempPath, keepPath) == 0, "The reload keeps the original name, got '%s'", lr->core.contentTempPath);
+    SDLTest_AssertCheck(SDL_GetPathInfo(spillPath, &info) == false, "No uniquified file for the reload");
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_GetPathInfo(keepPath, &info) == false, "Reloaded spill removed on unload");
 
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);

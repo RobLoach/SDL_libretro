@@ -362,6 +362,22 @@ static void SDL_Libretro_ResetContentState(SDL_Libretro* lr) {
 
 /**
  * @internal
+ * Clean up after a game load that failed once the running game was unloaded.
+ *
+ * SDL_Libretro_UnloadGame() does nothing without a loaded game, so what the
+ * core set up while failing is dropped here: a shutdown request, the memory
+ * map it registered, the run-loop clock, and the content identity.
+ */
+static void SDL_Libretro_ResetFailedLoad(SDL_Libretro* lr) {
+    lr->core.shutdown = false;
+    SDL_Libretro_FreeMemoryMap(lr);
+    lr->core.lastTickNS = 0;
+    lr->core.speedAccumulator = 0.0;
+    SDL_Libretro_ResetContentState(lr);
+}
+
+/**
+ * @internal
  * Populate the content identity from a path.
  *
  * This will fill in the core's path, base name, lower-case ext, directory,
@@ -508,6 +524,7 @@ static const SDL_Libretro_CoreInfo* SDL_Libretro_LoadCoreForGame(SDL_Libretro* l
     for (int i = 0; !loaded && i < count; i++) {
         if (SDL_Libretro_LoadCore(lr, cores[i]->path)) {
             loaded = cores[i];
+            lr->core.autoSelected = true;
         }
     }
     SDL_free((void*)cores);
@@ -601,17 +618,6 @@ static bool SDL_Libretro_FinishGameLoad(SDL_Libretro* lr) {
 
 /**
  * @internal
- * Shared tail of SDL_Libretro_LoadGame() and SDL_Libretro_LoadGame_IO().
- *
- * Takes ownership of `fileData` (content bytes already read from an IOStream;
- * NULL to read them from `gamePath` when the core wants a data buffer). The
- * content identity (name, dir, ext) comes from `identityPath` when it's not
- * NULL, otherwise from `gamePath`; `namePath`, when not NULL, overrides just
- * the name, and `archiveFile` marks content inside an archive on disk (see
- * SDL_Libretro_SetContentIdentity()). The core must already be loaded.
- */
-/**
- * @internal
  * Whether the content at `path` exists, as the core would see it.
  */
 static bool SDL_Libretro_ContentExists(const SDL_Libretro* lr, const char* path) {
@@ -622,6 +628,17 @@ static bool SDL_Libretro_ContentExists(const SDL_Libretro* lr, const char* path)
     return SDL_GetPathInfo(path, NULL);
 }
 
+/**
+ * @internal
+ * Shared tail of SDL_Libretro_LoadGame() and SDL_Libretro_LoadGame_IO().
+ *
+ * Takes ownership of `fileData` (content bytes already read from an IOStream;
+ * NULL to read them from `gamePath` when the core wants a data buffer). The
+ * content identity (name, dir, ext) comes from `identityPath` when it's not
+ * NULL, otherwise from `gamePath`; `namePath`, when not NULL, overrides just
+ * the name, and `archiveFile` marks content inside an archive on disk (see
+ * SDL_Libretro_SetContentIdentity()). The core must already be loaded.
+ */
 static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, const char* identityPath, const char* namePath, const char* archiveFile, void* fileData, size_t fileSize) {
     // Check what can be checked before unloading anything, so a request that's
     // bound to fail leaves the running game alone.
@@ -670,8 +687,8 @@ static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, 
             if (!fileData) {
                 fileData = SDL_LoadFile(gamePath, &fileSize);
                 if (!fileData) {
+                    SDL_Libretro_ResetFailedLoad(lr);
                     SDL_SetError("[SDL_Libretro] Failed to load game file '%s'", gamePath);
-                    SDL_Libretro_ResetContentState(lr);
                     return false;
                 }
             }
@@ -696,6 +713,9 @@ static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, 
 
     SDL_Libretro_SetCoreCallbacks(lr);
 
+    // A shutdown request from before this load was not for this game.
+    lr->core.shutdown = false;
+
     bool result = lr->core.symbols.retro_load_game(gamePath ? &gameInfo : NULL);
 
     // The gameInfoExt.data owns the content buffer. Persistent content keeps it until unload, otherwise the data is only valid for the duration of the load, so free it now and clear the (now dangling) pointer.
@@ -706,13 +726,42 @@ static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, 
     }
 
     if (!result) {
-        SDL_Libretro_ResetContentState(lr);
+        SDL_Libretro_ResetFailedLoad(lr);
         SDL_SetError("[SDL_Libretro] Core failed to load the game");
         return false;
     }
 
     SDL_Libretro_FinishGameLoad(lr);
     return true;
+}
+
+/**
+ * @internal
+ * Unload a core that was auto-selected for earlier content when it doesn't
+ * fit the new content, so the load that follows picks one again.
+ *
+ * The core goes only when SDL_Libretro_LoadCoreForGame() loaded it, it
+ * doesn't list the content's extension, and the library's first choice for
+ * the content is another core. A core the application loaded with
+ * SDL_Libretro_LoadCore() is always kept.
+ *
+ * @param gamePath the content path, or NULL for no content.
+ */
+static void SDL_Libretro_DropStaleAutoCore(SDL_Libretro* lr, const char* gamePath) {
+    if (!SDL_Libretro_IsCoreReady(lr) || !lr->core.autoSelected || !gamePath || lr->core.validExtensions[0] == '\0' ||
+        SDL_Libretro_ExtensionInList(SDL_Libretro_GetExtension(gamePath), lr->core.validExtensions)) {
+        return;
+    }
+
+    const SDL_Libretro_CoreInfo** cores = (const SDL_Libretro_CoreInfo**)SDL_malloc((lr->coreLibraryCount + 1) * sizeof(*cores));
+    if (!cores) return;
+    int count = SDL_Libretro_FindCoresForContent(lr, gamePath, NULL, cores, NULL);
+    bool other = count > 0 && SDL_strcmp(cores[0]->path, lr->core.corePath) != 0;
+    SDL_free((void*)cores);
+
+    if (other) {
+        SDL_Libretro_UnloadCore(lr);
+    }
 }
 
 /**
@@ -743,6 +792,13 @@ static bool SDL_Libretro_LoadGameFile(SDL_Libretro* lr, const char* gamePath) {
  * the core requires content. A core must already be loaded, as there is no
  * extension to pick one by.
  *
+ * When no core is loaded, one is picked from the core library by the content
+ * (see SDL_Libretro_FindCoresForContent()) and loaded first. A core picked
+ * that way is swapped for another when later content has an extension it
+ * doesn't list and the library has a core for it. A core loaded with
+ * SDL_Libretro_LoadCore() is never swapped: it's handed whatever content it's
+ * given. Content inside an archive always goes to the core that's loaded.
+ *
  * @param lr the libretro context.
  * @param gamePath the path of the content to load, or NULL for no content.
  * @returns true when the game is running; call SDL_GetError() for more information on failure.
@@ -767,6 +823,13 @@ bool SDL_Libretro_LoadGame(SDL_Libretro* lr, const char* gamePath) {
         return SDL_Libretro_PhysFS_LoadGame(lr, gamePath);
     }
 #endif
+
+    // A core picked for earlier content makes way for one that fits this
+    // content. Content that isn't there keeps it, so the failing load leaves
+    // the running game alone.
+    if (gamePath && SDL_Libretro_ContentExists(lr, gamePath)) {
+        SDL_Libretro_DropStaleAutoCore(lr, gamePath);
+    }
 
     return SDL_Libretro_LoadGameFile(lr, gamePath);
 }
@@ -895,6 +958,8 @@ static bool SDL_Libretro_SpillToTempFile(SDL_Libretro* lr, SDL_IOStream* src, co
  * Archives aren't routed through PhysFS here, so a .zip is handed to the core
  * as-is. Use SDL_Libretro_PhysFS_LoadGame_IO() to load content from inside one.
  *
+ * The core is picked by `path`, as in SDL_Libretro_LoadGame().
+ *
  * @param lr the libretro context.
  * @param src the stream to read the content from.
  * @param path the path the content is known by. Could be a virtual path
@@ -909,6 +974,17 @@ bool SDL_Libretro_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const char* p
     if (!lr || !src || !path) {
         if (src && closeio) SDL_CloseIO(src);
         return SDL_InvalidParamError("src, path");
+    }
+
+    // A core picked for earlier content makes way for one that fits this
+    // content, unless this is content of an archive that's being loaded, which
+    // had its core settled by the archive loader.
+    bool archiveContent = false;
+#if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
+    archiveContent = !lr->core.gameLoaded && lr->physfsMountSource[0] != '\0';
+#endif
+    if (!archiveContent) {
+        SDL_Libretro_DropStaleAutoCore(lr, path);
     }
 
     // Try to find what can be loaded with it.
@@ -929,6 +1005,11 @@ bool SDL_Libretro_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const char* p
     // The core wants a real file: spill the stream to the temp directory and
     // load from there. The content keeps the identity of `path`, so save files
     // are named after it rather than the temp file.
+    // A running game that was spilled itself is unloaded first, so reloading
+    // the same content finds its file name free again.
+    if (lr->core.contentTempPath[0] != '\0') {
+        SDL_Libretro_UnloadGame(lr);
+    }
     char tempPath[SDL_LIBRETRO_MAX_PATH];
     if (!SDL_Libretro_SpillToTempFile(lr, src, path, closeio, tempPath, sizeof(tempPath))) {
         return false;
@@ -1066,6 +1147,9 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
 
     SDL_Libretro_SetCoreCallbacks(lr);
 
+    // A shutdown request from before this load was not for this game.
+    lr->core.shutdown = false;
+
     bool result = lr->core.symbols.retro_load_game_special(subsystemId, gameInfos, numPaths);
 
     // The frontend owns the ROM buffers for the load only, free them
@@ -1081,7 +1165,7 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
     }
 
     if (!result) {
-        SDL_Libretro_ResetContentState(lr);
+        SDL_Libretro_ResetFailedLoad(lr);
         SDL_SetError("[SDL_Libretro] Core failed to load the special game");
         return false;
     }
