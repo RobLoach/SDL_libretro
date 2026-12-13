@@ -20,6 +20,17 @@
 #define SDL_LIBRETRO_AUDIO_DEFAULT_LATENCY_MS 100
 #endif
 
+#ifndef SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS
+/**
+ * The highest audio latency in effect, in milliseconds.
+ *
+ * Latency requested above this by the application or the core is clamped.
+ *
+ * @see SDL_Libretro_UpdateAudioThreshold()
+ */
+#define SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS 512
+#endif
+
 #ifndef SDL_LIBRETRO_AUDIO_DEFAULT_SAMPLE_RATE
 /**
  * Fallback rate used when a core reports no audio sample rate (<= 0).
@@ -37,6 +48,49 @@
  */
 #define SDL_LIBRETRO_AUDIO_DRC_MAX_DELTA 0.005
 #endif
+
+/**
+ * @internal
+ * Set how fast the audio stream consumes its queue, clamped to the range SDL accepts.
+ *
+ * SDL rejects frequency ratios outside [0.01, 100], which would otherwise
+ * leave the previous ratio in place at extreme speeds.
+ */
+static bool SDL_Libretro_SetAudioRatio(SDL_Libretro* lr, float ratio) {
+    if (!(ratio >= 0.01f)) ratio = 0.01f; // Also catches NaN.
+    if (ratio > 100.0f) ratio = 100.0f;
+    return SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, ratio);
+}
+
+/**
+ * @internal
+ * Top the audio queue up with silence to the DRC target (half the latency threshold).
+ *
+ * An empty queue underruns on any frame-time jitter, and DRC alone takes
+ * seconds to build the headroom back, so playback starts from the target
+ * fill instead: on init, after the queue is cleared, and after an underrun.
+ * The target is a quarter of the hard cap in SDL_Libretro_QueueAudio(), so
+ * the prefill is never trimmed, and it's where DRC reads zero drift.
+ */
+static void SDL_Libretro_PrefillAudio(SDL_Libretro* lr) {
+    if (!lr || !lr->core.audioStream || lr->core.audioQueueThresholdBytes <= 0) return;
+
+    int queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    if (queued < 0) return; // Ignore SDL errors.
+
+    int16_t silence[512 * 2];
+    SDL_zeroa(silence);
+    int remaining = lr->core.audioQueueThresholdBytes / 2 - queued;
+    remaining -= remaining % (int)(sizeof(int16_t) * 2); // Keep whole frames.
+    while (remaining > 0) {
+        int chunk = remaining > (int)sizeof(silence) ? (int)sizeof(silence) : remaining;
+        if (!SDL_PutAudioStreamData(lr->core.audioStream, silence, chunk)) return;
+        remaining -= chunk;
+    }
+
+    // The queue now sits on the target, so there's no drift left to correct.
+    lr->core.drcDriftAvg = 0.0;
+}
 
 static void SDL_Libretro_QueueAudio(SDL_Libretro* lr, const void* samples, int bytes) {
     if (!lr->core.audioStream || bytes <= 0) return;
@@ -69,26 +123,64 @@ static void SDL_Libretro_QueueAudio(SDL_Libretro* lr, const void* samples, int b
 
 /**
  * @internal
- * Queue int16 stereo frames in reverse frame order.
+ * Collect int16 stereo frames emitted during a rewind step.
  *
- * Used while rewinding: each captured frame's audio is emitted back-to-front,
- * and since frames are replayed newest-to-oldest the result is clean
- * time-reversed audio (the classic "rewind" sound) rather than forward chirps.
- * Chunked through a fixed scratch buffer.
+ * A core can emit a frame's audio across several callbacks, so it's gathered
+ * here and reversed as a whole by SDL_Libretro_FlushRewindAudio() once
+ * retro_run() returns; reversing each callback's block on its own would
+ * leave the blocks themselves in forward order.
  */
-static void SDL_Libretro_QueueAudioReversed(SDL_Libretro* lr, const int16_t* data, size_t frames) {
-    int16_t revBuf[512 * 2];
-    size_t remaining = frames;
-    while (remaining > 0) {
-        size_t chunk = remaining > 512 ? 512 : remaining;
-        for (size_t i = 0; i < chunk; i++) {
-            size_t src = remaining - 1 - i; // Walk backwards from the end.
-            revBuf[i * 2] = data[src * 2];
-            revBuf[i * 2 + 1] = data[src * 2 + 1];
-        }
-        SDL_Libretro_QueueAudio(lr, revBuf, (int)(chunk * sizeof(int16_t) * 2));
-        remaining -= chunk;
+static void SDL_Libretro_CollectRewindAudio(SDL_Libretro* lr, const int16_t* data, size_t frames) {
+    if (!lr->core.audioStream || frames == 0) return;
+
+    // Anything beyond the queue's hard cap would be dropped anyway.
+    size_t maxFrames = (size_t)lr->core.audioQueueThresholdBytes * 2 / (sizeof(int16_t) * 2);
+    if (lr->core.rewindAudioFrames >= maxFrames) return;
+    if (frames > maxFrames - lr->core.rewindAudioFrames) frames = maxFrames - lr->core.rewindAudioFrames;
+
+    size_t needed = lr->core.rewindAudioFrames + frames;
+    if (needed > lr->core.rewindAudioCapacity) {
+        size_t capacity = lr->core.rewindAudioCapacity ? lr->core.rewindAudioCapacity * 2 : 2048;
+        while (capacity < needed) capacity *= 2;
+        int16_t* buffer = (int16_t*)SDL_realloc(lr->core.rewindAudioBuffer, capacity * sizeof(int16_t) * 2);
+        if (!buffer) return; // Out of memory: drop this block.
+        lr->core.rewindAudioBuffer = buffer;
+        lr->core.rewindAudioCapacity = capacity;
     }
+
+    SDL_memcpy(lr->core.rewindAudioBuffer + lr->core.rewindAudioFrames * 2, data, frames * sizeof(int16_t) * 2);
+    lr->core.rewindAudioFrames = needed;
+}
+
+/**
+ * @internal
+ * Queue the audio collected during a rewind step in reverse frame order.
+ *
+ * Call after the step's retro_run(), while rewindActive is still set. The
+ * whole step's audio is emitted back-to-front, and since steps are replayed
+ * newest-to-oldest the result is clean time-reversed audio (the classic
+ * "rewind" sound) rather than forward chirps.
+ */
+static void SDL_Libretro_FlushRewindAudio(SDL_Libretro* lr) {
+    if (!lr) return;
+
+    // Gather the step's leftover retro_audio_sample() frames first.
+    SDL_Libretro_FlushSingleSamples(lr);
+
+    size_t frames = lr->core.rewindAudioFrames;
+    lr->core.rewindAudioFrames = 0;
+    if (frames == 0) return;
+
+    int16_t* buffer = lr->core.rewindAudioBuffer;
+    for (size_t i = 0, j = frames - 1; i < j; i++, j--) {
+        int16_t left = buffer[i * 2];
+        int16_t right = buffer[i * 2 + 1];
+        buffer[i * 2] = buffer[j * 2];
+        buffer[i * 2 + 1] = buffer[j * 2 + 1];
+        buffer[j * 2] = left;
+        buffer[j * 2 + 1] = right;
+    }
+    SDL_Libretro_QueueAudio(lr, buffer, (int)(frames * sizeof(int16_t) * 2));
 }
 
 /**
@@ -110,25 +202,23 @@ static void SDL_Libretro_UpdateDRC(SDL_Libretro* lr, float speed) {
     // the current ratio untouched while stopped.
     if (speed <= 0.0f) return;
 
-    // When DRC is off, unwind any leftover nudge so the ratio tracks the
-    // plain speed instead of freezing at the last adjustment.
-    if (!lr->core.drcEnabled) {
-        if (lr->core.drcAdjustment != 1.0f) {
-            lr->core.drcAdjustment = 1.0f;
-            lr->core.drcDriftAvg = 0.0;
-            SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, speed);
-        }
-        return;
-    }
-
     // Without a valid fill target, there's nothing to tweak.
     if (lr->core.audioQueueThresholdBytes <= 0) {
-        SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, speed);
+        SDL_Libretro_SetAudioRatio(lr, speed);
         return;
     }
 
     int queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
     if (queued < 0) return; // Ignore SDL errors.
+
+    // The queue ran dry (an underrun, or playback resuming after a pause):
+    // start again from the target fill rather than one jitter away from the
+    // next underrun.
+    if (queued == 0) {
+        SDL_Libretro_PrefillAudio(lr);
+        queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+        if (queued < 0) return;
+    }
 
     // Hold the queue near 50% fill at every speed. Consumption already tracks `speed` (ratio = speed * adj), so slow-mo and fast-forward stay balanced and the small nudge corrects residual clock drift either way. Gating this to normal speed let the queue drift and underrun (audible in slow motion, where audio bursts are spaced farther apart).
     double drift = (double)queued / (double)lr->core.audioQueueThresholdBytes - 0.5; // > + full, - empty
@@ -137,7 +227,7 @@ static void SDL_Libretro_UpdateDRC(SDL_Libretro* lr, float speed) {
     adj = SDL_clamp(adj, 1.0 - SDL_LIBRETRO_AUDIO_DRC_MAX_DELTA, 1.0 + SDL_LIBRETRO_AUDIO_DRC_MAX_DELTA);
 
     lr->core.drcAdjustment = (float)adj;
-    SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, speed * (float)adj);
+    SDL_Libretro_SetAudioRatio(lr, speed * (float)adj);
 }
 
 /**
@@ -146,11 +236,13 @@ static void SDL_Libretro_UpdateDRC(SDL_Libretro* lr, float speed) {
  * The latency is the application's (SDL_Libretro_SetAudioLatency()), raised
  * to the core's RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY when that's
  * higher; a core can ask for more latency, but never lower the application's.
+ * Either way it's clamped to SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS.
  *
  * DRC targets half of this fill level; the hard drop cap in
  * SDL_Libretro_QueueAudio() sits at double it.
  *
  * @see SDL_LIBRETRO_AUDIO_DEFAULT_LATENCY_MS
+ * @see SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS
  *
  * @return The effective latency in milliseconds.
  */
@@ -158,7 +250,11 @@ static unsigned SDL_Libretro_UpdateAudioThreshold(SDL_Libretro* lr) {
     unsigned latencyMs = SDL_Libretro_GetAudioLatency(lr);
     if (lr->core.minimumAudioLatencyMs > latencyMs) latencyMs = lr->core.minimumAudioLatencyMs;
 
-    int threshold = (int)(SDL_Libretro_GetSampleRate(lr) * latencyMs / 1000.0 * (double)(sizeof(int16_t) * 2));
+    if (latencyMs > SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS) latencyMs = SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS;
+
+    // Bound the byte count before the cast too, as the sample rate is the core's to report; the hard cap doubles it and must still fit an int.
+    double thresholdBytes = SDL_Libretro_GetSampleRate(lr) * latencyMs / 1000.0 * (double)(sizeof(int16_t) * 2);
+    int threshold = thresholdBytes < (double)(SDL_MAX_SINT32 / 4) ? (int)thresholdBytes : SDL_MAX_SINT32 / 4;
 
     // Keep at least a few audio batches of headroom so back-pressure + DRC can function; a tiny latency (or a low sample rate, where each batch spans more time) would otherwise size the queue below a single batch and drop almost everything.
     int minThreshold = 4 * (SDL_LIBRETRO_AUDIO_SINGLE_SAMPLE_BUFFER_SIZE * (int)(sizeof(int16_t) * 2));
@@ -254,7 +350,6 @@ static bool SDL_Libretro_InitAudio(SDL_Libretro* lr) {
 
     // Dynamic Rate Control
     lr->core.drcAdjustment = 1.0f;
-    lr->core.drcEnabled = true;
     lr->core.drcDriftAvg = 0.0;
 
     // A reinit can land while paused (speed 0) or rewinding (speed < 0), and
@@ -263,7 +358,7 @@ static bool SDL_Libretro_InitAudio(SDL_Libretro* lr) {
     // SetSpeed/UpdateDRC apply the real one as soon as playback moves.
     float ratio = SDL_fabsf(lr->core.speed) * lr->core.drcAdjustment;
     if (ratio < 0.01f) ratio = 1.0f;
-    if (!SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, ratio)) {
+    if (!SDL_Libretro_SetAudioRatio(lr, ratio)) {
         SDL_SetError("[SDL_Libretro] Failed to set audio frequency: %s", SDL_GetError());
         SDL_DestroyAudioStream(lr->core.audioStream);
         lr->core.audioStream = NULL;
@@ -272,6 +367,9 @@ static bool SDL_Libretro_InitAudio(SDL_Libretro* lr) {
 
     // Volume
     SDL_SetAudioStreamGain(lr->core.audioStream, lr->volume);
+
+    // Start with headroom, so the first frames don't underrun while DRC ramps up.
+    SDL_Libretro_PrefillAudio(lr);
     SDL_ResumeAudioStreamDevice(lr->core.audioStream);
 
     // Audio Callback
@@ -296,6 +394,11 @@ static void SDL_Libretro_CloseAudio(SDL_Libretro* lr) {
         SDL_DestroyAudioStream(lr->core.audioStream);
         lr->core.audioStream = NULL;
     }
+
+    SDL_free(lr->core.rewindAudioBuffer);
+    lr->core.rewindAudioBuffer = NULL;
+    lr->core.rewindAudioFrames = 0;
+    lr->core.rewindAudioCapacity = 0;
 }
 
 /**
@@ -303,7 +406,8 @@ static void SDL_Libretro_CloseAudio(SDL_Libretro* lr) {
  *
  * The setting carries across cores. A core asking for more latency through
  * RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY raises the latency in effect
- * while it's loaded, without changing this setting.
+ * while it's loaded, without changing this setting. The latency in effect
+ * never exceeds SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS.
  *
  * @param lr the libretro context.
  * @param latencyMs the minimum latency in milliseconds, or 0 for SDL_LIBRETRO_AUDIO_DEFAULT_LATENCY_MS.
@@ -369,9 +473,9 @@ static size_t SDL_Libretro_AudioSampleBatch(const int16_t* data, size_t frames) 
         SDL_Libretro_FlushSingleSamples(lr);
     }
 
-    // While rewinding, emit this frame's audio reversed for a clean rewind sound.
+    // While rewinding, hold this step's audio to be reversed once the step ends.
     if (lr->rewindActive) {
-        SDL_Libretro_QueueAudioReversed(lr, data, frames);
+        SDL_Libretro_CollectRewindAudio(lr, data, frames);
         return frames;
     }
 
@@ -382,9 +486,9 @@ static size_t SDL_Libretro_AudioSampleBatch(const int16_t* data, size_t frames) 
 static void SDL_Libretro_FlushSingleSamples(SDL_Libretro* lr) {
     if (!lr || lr->core.singleSampleCount == 0) return;
 
-    // While rewinding, emit the buffered frames reversed for a clean rewind sound.
+    // While rewinding, hold the buffered frames to be reversed once the step ends.
     if (lr->rewindActive) {
-        SDL_Libretro_QueueAudioReversed(lr, lr->core.singleSampleBuffer, lr->core.singleSampleCount);
+        SDL_Libretro_CollectRewindAudio(lr, lr->core.singleSampleBuffer, lr->core.singleSampleCount);
         lr->core.singleSampleCount = 0;
         return;
     }
@@ -402,6 +506,18 @@ static void SDL_Libretro_FlushSingleSamples(SDL_Libretro* lr) {
  * @see SDL_Libretro_MicOpen()
  */
 #define SDL_LIBRETRO_MIC_DEFAULT_RATE 44100
+#endif
+
+#ifndef SDL_LIBRETRO_MIC_MAX_QUEUED_MS
+/**
+ * The most captured microphone audio kept for the core, in milliseconds.
+ *
+ * Older audio is discarded when the core reads, so it doesn't get stale
+ * input after a stretch of not reading (paused, menu open).
+ *
+ * @see SDL_Libretro_MicRead()
+ */
+#define SDL_LIBRETRO_MIC_MAX_QUEUED_MS 250
 #endif
 
 static retro_microphone_t* SDL_Libretro_MicOpen(const retro_microphone_params_t* params) {
@@ -496,10 +612,29 @@ static bool SDL_Libretro_MicGetState(const retro_microphone_t* microphone) {
 
 static int SDL_Libretro_MicRead(retro_microphone_t* microphone, int16_t* samples, size_t num_samples) {
     SDL_LibretroMicrophone* mic = (SDL_LibretroMicrophone*)microphone;
-    if (!mic || !mic->stream || !samples || num_samples == 0) return 0;
 
-    int bytes = SDL_GetAudioStreamData(mic->stream, samples, (int)(num_samples * sizeof(int16_t)));
-    if (bytes < 0) return 0;
+    // Per libretro.h: -1 when the microphone is disabled or on error; 0 only means no samples yet.
+    if (!mic || !mic->stream || !mic->active || !samples) return -1;
+    if (num_samples == 0) return 0;
+    if (num_samples > (size_t)SDL_MAX_SINT32 / sizeof(int16_t)) num_samples = (size_t)SDL_MAX_SINT32 / sizeof(int16_t);
+    int wanted = (int)(num_samples * sizeof(int16_t));
+
+    // The stream keeps filling while the core isn't reading (paused, menu
+    // open). Drop the oldest capture beyond the bound, so the core gets
+    // recent audio instead of working through a stale backlog.
+    int bound = (int)((Uint64)mic->rate * SDL_LIBRETRO_MIC_MAX_QUEUED_MS / 1000) * (int)sizeof(int16_t);
+    if (bound < wanted) bound = wanted;
+    int excess = SDL_GetAudioStreamAvailable(mic->stream) - bound;
+    excess -= excess % (int)sizeof(int16_t); // Keep whole samples.
+    while (excess > 0) {
+        int16_t discard[1024];
+        int got = SDL_GetAudioStreamData(mic->stream, discard, excess > (int)sizeof(discard) ? (int)sizeof(discard) : excess);
+        if (got <= 0) break;
+        excess -= got;
+    }
+
+    int bytes = SDL_GetAudioStreamData(mic->stream, samples, wanted);
+    if (bytes < 0) return -1;
     return bytes / (int)sizeof(int16_t);
 }
 

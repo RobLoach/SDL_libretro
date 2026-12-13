@@ -795,6 +795,9 @@ typedef struct SDL_LibretroCoreData {
     unsigned minimumAudioLatencyMs; /**< The core's RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY request; 0 when it made none. */
     int16_t singleSampleBuffer[SDL_LIBRETRO_AUDIO_SINGLE_SAMPLE_BUFFER_SIZE * 2];
     size_t singleSampleCount;
+    int16_t* rewindAudioBuffer; /**< The audio of the rewind step in progress, reversed once it ends. @see SDL_Libretro_FlushRewindAudio() */
+    size_t rewindAudioFrames;
+    size_t rewindAudioCapacity; /**< Allocated frames of rewindAudioBuffer. */
     int audioDropWarnCount;
     bool audioReinitPending;
     struct retro_audio_callback audio_callback;
@@ -885,7 +888,6 @@ typedef struct SDL_LibretroCoreData {
     unsigned memoryMapDescriptorCount;
 
     // Dynamic Rate Control
-    bool drcEnabled; /**< Dynamic Rate Control. @see SDL_Libretro_UpdateDRC() */
     float drcAdjustment; /**< How much the dynamic rate control should be adjusted. */
     double drcDriftAvg;
 
@@ -965,7 +967,7 @@ struct SDL_Libretro {
     unsigned rewindFrameCounter;
     bool rewindEnabled; /**< When enabled, will capture serialized frames to allow rewinding. */
     bool rewindHasReference;
-    bool rewindActive; /**< true only during a backward step's re-run (mutes audio, neutralizes input) */
+    bool rewindActive; /**< true only during a backward step's re-run (reverses audio, neutralizes input) */
 
     // Input
     SDL_Gamepad* gamepads[SDL_LIBRETRO_MAX_USERS];
@@ -1012,6 +1014,9 @@ static void SDL_Libretro_ReleaseSoftwareFramebuffer(SDL_Libretro* lr);
 static void SDL_Libretro_AudioSample(int16_t left, int16_t right);
 static size_t SDL_Libretro_AudioSampleBatch(const int16_t* data, size_t frames);
 static void SDL_Libretro_FlushSingleSamples(SDL_Libretro* lr);
+static void SDL_Libretro_FlushRewindAudio(SDL_Libretro* lr);
+static void SDL_Libretro_PrefillAudio(SDL_Libretro* lr);
+static bool SDL_Libretro_SetAudioRatio(SDL_Libretro* lr, float ratio);
 static void SDL_Libretro_UpdateDRC(SDL_Libretro* lr, float speed);
 static unsigned SDL_Libretro_UpdateAudioThreshold(SDL_Libretro* lr);
 static void SDL_Libretro_ReportAudioBufferStatus(SDL_Libretro* lr);
