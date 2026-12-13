@@ -5217,13 +5217,16 @@ static int SDLCALL test_AudioPrefill(void *arg) {
     queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
     SDLTest_AssertCheck(queued == target, "Reset prefills the queue (%d == %d)", queued, target);
 
-    // An underrun (empty queue) seen by DRC is refilled, and reads as no drift.
+    // Resuming from pause tops a drained queue back up; a speed change while playing doesn't.
+    SDL_Libretro_SetSpeed(lr, 0.0f);
     SDL_ClearAudioStream(lr->core.audioStream);
-    lr->core.drcDriftAvg = -0.5;
-    SDL_Libretro_UpdateDRC(lr, 1.0f);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
     queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
-    SDLTest_AssertCheck(queued == target, "DRC prefills after an underrun (%d == %d)", queued, target);
-    SDLTest_AssertCheck(lr->core.drcAdjustment == 1.0f, "DRC reads no drift after the prefill (%f)", lr->core.drcAdjustment);
+    SDLTest_AssertCheck(queued == target, "Resuming from pause prefills the queue (%d == %d)", queued, target);
+    SDL_ClearAudioStream(lr->core.audioStream);
+    SDL_Libretro_SetSpeed(lr, 2.0f);
+    SDLTest_AssertCheck(SDL_GetAudioStreamQueued(lr->core.audioStream) == 0, "A speed change while playing adds no silence");
+    SDL_Libretro_SetSpeed(lr, 1.0f);
 
     // A newly opened stream starts with headroom. The device runs from here, so only check it isn't empty.
     SDLTest_AssertCheck(SDL_Libretro_InitAudio(lr) == true, "InitAudio succeeds");
@@ -5287,9 +5290,15 @@ static int SDLCALL test_AudioSingleSampleFlush(void *arg) {
         SDL_memset(g_rewindState, (unsigned char)k, sizeof(g_rewindState));
         SDL_Libretro_RewindCapture(lr);
     }
+    // One snapshot's worth of time is owed, so this update steps back exactly once.
+    SDL_Libretro_SetSpeed(lr, -1.0f);
+    lr->core.lastTickNS = 0;
+    lr->core.speedAccumulator = 1.0 / lr->core.fps;
     before = SDL_GetAudioStreamQueued(lr->core.audioStream);
-    SDLTest_AssertCheck(SDL_Libretro_RewindStep(lr) == true, "Rewind step succeeds");
+    SDL_Libretro_Update(lr);
     queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    SDLTest_AssertCheck(lr->rewindCount == 1 && g_rewindState[0] == 1, "Rewind step succeeds");
     SDLTest_AssertCheck(lr->core.singleSampleCount == 0, "Single samples flushed after the rewind step (%zu pending)", lr->core.singleSampleCount);
     SDLTest_AssertCheck(queued - before == 100 * (int)sizeof(int16_t) * 2, "Rewind single samples queued after the step (%d bytes)", queued - before);
 
@@ -5340,10 +5349,15 @@ static int SDLCALL test_AudioRewindReversed(void *arg) {
         SDL_Libretro_RewindCapture(lr);
     }
 
+    // One snapshot's worth of time is owed, so this update steps back exactly once.
     // The step's audio arrives in three chunks; it's queued once, reversed as a whole.
+    SDL_Libretro_SetSpeed(lr, -1.0f);
+    lr->core.lastTickNS = 0;
+    lr->core.speedAccumulator = 1.0 / lr->core.fps;
     int before = SDL_GetAudioStreamQueued(lr->core.audioStream);
-    SDLTest_AssertCheck(SDL_Libretro_RewindStep(lr) == true, "Rewind step succeeds");
+    SDL_Libretro_Update(lr);
     int queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
     SDLTest_AssertCheck(queued - before == 10 * (int)sizeof(int16_t) * 2, "The whole step's audio is queued (%d bytes)", queued - before);
     SDLTest_AssertCheck(lr->core.rewindAudioFrames == 0 && lr->core.singleSampleCount == 0, "Nothing is held back after the step");
     bool reversed = lr->core.rewindAudioBuffer != NULL;
