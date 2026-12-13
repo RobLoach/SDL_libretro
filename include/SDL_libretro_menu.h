@@ -224,8 +224,6 @@ typedef struct SDL_LibretroMenuOptionState {
     nk_bool checked; /**< Checkbox state for boolean options. */
     char* displayList; /**< Pipe-separated labels backing the combobox; owned. */
     nk_console* widget; /**< The option's widget, or NULL while it isn't shown. */
-    char* key; /**< Owned copy of the option's key, to find it again after a rebuild. */
-    char* category; /**< Owned copy of the key of the category page holding the widget, or NULL on the Core Options page itself. */
 } SDL_LibretroMenuOptionState;
 
 /**
@@ -348,9 +346,7 @@ struct SDL_LibretroMenu {
     bool corePickerPending; /** A picker build + navigation is queued for the next update. */
     char pendingGamePath[SDL_LIBRETRO_MAX_PATH]; /** Content waiting on a core choice. */
 
-#ifdef __EMSCRIPTEN__
-    char webGamePath[SDL_LIBRETRO_MAX_PATH]; /** Content the menu last loaded, kept in the virtual file system while it runs. */
-#endif
+    char webGamePath[SDL_LIBRETRO_MAX_PATH]; /** Web only: content the menu last loaded, kept in the virtual file system while it runs. */
 
     // Core Options rebuild tracking
     SDL_LibretroMenuOptionState* optionStates;
@@ -400,12 +396,8 @@ struct SDL_LibretroMenu {
     char browseDirBuffer[SDL_LIBRETRO_MAX_PATH];
     char usernameBuffer[64];
 
-    // About page, rebuilt each time it opens. The labels read the arena
-    // lazily, so it stays allocated until the next rebuild or the menu's end.
+    // About page, rebuilt each time it opens.
     nk_console* aboutButton;
-    char* aboutText; /**< Packed NUL-separated label lines; owned, grown to fit. */
-    size_t aboutTextLength;
-    size_t aboutTextCapacity;
 };
 
 // The main page's actions: Resume, Load Game, the save states, Screenshot
@@ -1354,7 +1346,6 @@ void SDL_Libretro_DestroyMenu(SDL_LibretroMenu* menu) {
     SDL_Libretro_MenuFreePortStates(menu);
     SDL_Libretro_MenuFreeDiskLabels(menu);
     SDL_free((void*)menu->coreChoices);
-    SDL_free(menu->aboutText);
     nk_gamepad_free(&menu->gamepads);
     if (menu->ctx != NULL) {
         nk_sdl_shutdown(menu->ctx);
@@ -1650,7 +1641,16 @@ static void SDL_Libretro_MenuRebuildCoreMenus(SDL_LibretroMenu* menu, bool justO
     if (justOpened && SDL_Libretro_UpdateOptionVisibility(lr)) {
         SDL_Libretro_AreOptionsDirty(lr);
     }
+    // A rebuild while the menu is open keeps the user on the option they're
+    // on, by index: the core's strings may be gone, and an open rebuild is
+    // nearly always a visibility change within the same option set.
+    int focusedOption = justOpened ? -1 : SDL_Libretro_MenuFocusedOption(menu);
     SDL_Libretro_MenuBuildOptions(menu);
+    if (focusedOption >= 0 && (unsigned)focusedOption < menu->optionStateCount && menu->optionStates[focusedOption].widget != NULL) {
+        nk_console* widget = menu->optionStates[focusedOption].widget;
+        nk_console_set_active_widget(widget);
+        nk_console_set_active_parent(widget->parent);
+    }
     SDL_Libretro_MenuBuildControllers(menu);
     SDL_Libretro_MenuBuildDisks(menu);
     // Not core-derived, but gamepads can come and go while the menu is
@@ -1821,12 +1821,13 @@ void SDL_Libretro_UpdateMenu(SDL_LibretroMenu* menu) {
     if (justOpened) {
         SDL_Libretro_MenuSyncSettings(menu);
         SDL_Libretro_MenuSyncSettingsBuffers(menu);
-        SDL_Libretro_MenuSyncKeyBinds(menu);
-        SDL_Libretro_MenuSyncPadBinds(menu);
         SDL_Libretro_MenuSyncHotkeyBinds(menu);
     }
     SDL_Libretro_MenuApplyHotkeyTimeouts(menu);
-    SDL_Libretro_MenuApplyBindTimeouts(menu);
+    // A capture prompt that times out clears its widget without a CHANGED
+    // event, so keep the binding pages showing the real bindings.
+    SDL_Libretro_MenuSyncKeyBinds(menu);
+    SDL_Libretro_MenuSyncPadBinds(menu);
 
     // Flush changed menu settings into the config, so a save from elsewhere
     // (e.g. a game unloading) has them.

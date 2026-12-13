@@ -5795,6 +5795,17 @@ static bool test_MenuStyleHasColors(SDL_LibretroMenu* menu, SDL_LibretroMenuStyl
         SDL_memcmp(&menu->ctx->style.checkbox.cursor_normal.data.color, &toggleCursor, sizeof(toggleCursor)) == 0;
 }
 
+/* Whether a page has a label with the given text, or one starting with it. */
+static bool test_MenuHasLabel(nk_console* page, const char* text, bool exact) {
+    for (size_t i = 0; i < cvector_size(page->children); i++) {
+        const char* label = page->children[i]->label;
+        if (label != NULL && (exact ? SDL_strcmp(label, text) : SDL_strncmp(label, text, SDL_strlen(text))) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Checks a submenu page ends with a Back button that returns to the parent.
  * The page has no header widget; the window title shows its name.
@@ -6182,16 +6193,6 @@ static int SDLCALL test_Menu(void *arg) {
             "An empty capture keeps the mapping");
         SDLTest_AssertCheck(menu->keyBinds[RETRO_DEVICE_ID_JOYPAD_B].rune == (nk_rune)'k',
             "An empty capture reverts to the current binding");
-
-        // A capture prompt that times out clears the widget without a CHANGED
-        // event; the next update puts the binding back on show.
-        menu->keyBinds[RETRO_DEVICE_ID_JOYPAD_B].rune = NK_CONSOLE_KEY_NONE;
-        menu->settingsDirty = false;
-        SDL_Libretro_MenuApplyBindTimeouts(menu);
-        SDLTest_AssertCheck(menu->keyBinds[RETRO_DEVICE_ID_JOYPAD_B].rune == (nk_rune)'k',
-            "A timed-out key capture shows the current binding again");
-        SDLTest_AssertCheck(lr->keyboardPlayer1[RETRO_DEVICE_ID_JOYPAD_B] == SDL_SCANCODE_K && menu->settingsDirty == false,
-            "A timed-out key capture changes no binding");
         SDL_Libretro_SetKeyboardMapping(lr, RETRO_DEVICE_ID_JOYPAD_B, SDL_SCANCODE_Z);
 
         // Gamepad captures translate through nk_gamepad, apply to their own
@@ -6213,16 +6214,21 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(menu->padPorts[0].binds[RETRO_DEVICE_ID_JOYPAD_B].captured == NK_GAMEPAD_BUTTON_Y,
             "An empty pad capture reverts to the current binding");
 
-        // A timed-out pad capture is put back the same way, per port.
+        // A capture prompt that times out clears the widget without a CHANGED
+        // event; the open menu's next update shows the binding again.
+        SDL_Libretro_SetMenuOpen(menu, true);
+        SDL_Libretro_UpdateMenu(menu);
+        menu->keyBinds[RETRO_DEVICE_ID_JOYPAD_B].rune = NK_CONSOLE_KEY_NONE;
         menu->padPorts[0].binds[RETRO_DEVICE_ID_JOYPAD_B].captured = NK_GAMEPAD_BUTTON_INVALID;
-        menu->padPorts[1].binds[RETRO_DEVICE_ID_JOYPAD_A].captured = NK_GAMEPAD_BUTTON_INVALID;
         menu->settingsDirty = false;
-        SDL_Libretro_MenuApplyBindTimeouts(menu);
-        SDLTest_AssertCheck(menu->padPorts[0].binds[RETRO_DEVICE_ID_JOYPAD_B].captured == NK_GAMEPAD_BUTTON_Y &&
-            menu->padPorts[1].binds[RETRO_DEVICE_ID_JOYPAD_A].captured == SDL_Libretro_MenuNkButtonFromSDL(lr->gamepadButtons[1][RETRO_DEVICE_ID_JOYPAD_A]),
+        SDL_Libretro_UpdateMenu(menu);
+        SDLTest_AssertCheck(menu->keyBinds[RETRO_DEVICE_ID_JOYPAD_B].rune == SDL_Libretro_MenuRuneFromScancode(lr->keyboardPlayer1[RETRO_DEVICE_ID_JOYPAD_B]),
+            "A timed-out key capture shows the current binding again");
+        SDLTest_AssertCheck(menu->padPorts[0].binds[RETRO_DEVICE_ID_JOYPAD_B].captured == NK_GAMEPAD_BUTTON_Y,
             "A timed-out pad capture shows the current binding again");
         SDLTest_AssertCheck(lr->gamepadButtons[0][RETRO_DEVICE_ID_JOYPAD_B] == SDL_GAMEPAD_BUTTON_NORTH && menu->settingsDirty == false,
-            "A timed-out pad capture changes no binding");
+            "A timed-out capture changes no binding");
+        SDL_Libretro_SetMenuOpen(menu, false);
         SDL_Libretro_SetGamepadMapping(lr, 0, RETRO_DEVICE_ID_JOYPAD_B, SDL_GAMEPAD_BUTTON_SOUTH);
 
         // The Analog to Digital combobox applies to its own port.
@@ -6562,18 +6568,9 @@ static int SDLCALL test_Menu(void *arg) {
 
         // About page with a loaded core: core and content lines appear.
         SDL_Libretro_MenuBuildAbout(menu);
-        bool aboutHasCore = false;
-        bool aboutHasContent = false;
-        bool aboutHasSize = false;
-        for (size_t offset = 0; offset < menu->aboutTextLength; offset += SDL_strlen(menu->aboutText + offset) + 1) {
-            const char* line = menu->aboutText + offset;
-            aboutHasCore |= SDL_strncmp(line, "Core: ", 6) == 0;
-            aboutHasContent |= SDL_strncmp(line, "Content: ", 9) == 0;
-            aboutHasSize |= SDL_strncmp(line, "Size: ", 6) == 0;
-        }
-        SDLTest_AssertCheck(aboutHasCore, "About shows the loaded core");
-        SDLTest_AssertCheck(aboutHasContent, "About shows the loaded content");
-        SDLTest_AssertCheck(aboutHasSize, "About shows the video size");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Core: ", false), "About shows the loaded core");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Content: ", false), "About shows the loaded content");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Size: ", false), "About shows the video size");
         SDLTest_AssertCheck(test_MenuIsSubmenuPage(menu->aboutButton), "The About page ends with a Back button");
 
         // Backing out of About from its bottom returns to a top level that
@@ -6619,20 +6616,11 @@ static int SDLCALL test_Menu(void *arg) {
         test_WriteCoreInfo(aboutCoreDir, "missing", "Missing Core", "zzz", NULL);
         SDL_Libretro_SetCoreDirectory(lr, aboutCoreDir);
         SDL_Libretro_MenuBuildAbout(menu);
-        bool aboutHasCount = false;
-        bool aboutHasCoreName = false;
-        bool aboutHasMissing = false;
-        for (size_t offset = 0; offset < menu->aboutTextLength; offset += SDL_strlen(menu->aboutText + offset) + 1) {
-            const char* line = menu->aboutText + offset;
-            aboutHasCount |= SDL_strcmp(line, "Available Cores: 1") == 0;
-            aboutHasCoreName |= SDL_strcmp(line, "  Text Core") == 0;
-            aboutHasMissing |= SDL_strstr(line, "Missing Core") != NULL;
-        }
-        SDLTest_AssertCheck(aboutHasCount, "About counts the available cores");
-        SDLTest_AssertCheck(aboutHasCoreName, "About lists an available core by name");
-        SDLTest_AssertCheck(!aboutHasMissing, "About skips a core whose library is missing");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Available Cores: 1", true), "About counts the available cores");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "  Text Core", true), "About lists an available core by name");
+        SDLTest_AssertCheck(!test_MenuHasLabel(menu->aboutButton, "  Missing Core", true), "About skips a core whose library is missing");
 
-        // A long core list grows the About text rather than cutting it short.
+        // A long core list isn't cut short.
         for (int i = 0; i < 150; i++) {
             char base[32];
             char name[64];
@@ -6643,20 +6631,9 @@ static int SDLCALL test_Menu(void *arg) {
         }
         SDL_Libretro_SetCoreDirectory(lr, aboutCoreDir);
         SDL_Libretro_MenuBuildAbout(menu);
-        bool aboutHasLongCount = false;
-        bool aboutHasLastCore = false;
-        size_t aboutLines = 0;
-        for (size_t offset = 0; offset < menu->aboutTextLength; offset += SDL_strlen(menu->aboutText + offset) + 1) {
-            const char* line = menu->aboutText + offset;
-            aboutHasLongCount |= SDL_strcmp(line, "Available Cores: 151") == 0;
-            aboutHasLastCore |= SDL_strcmp(line, "  Text Core") == 0;
-            aboutLines++;
-        }
-        SDLTest_AssertCheck(menu->aboutTextLength > 4096, "The About text outgrows the old 4096 byte arena, got %u bytes", (unsigned)menu->aboutTextLength);
-        SDLTest_AssertCheck(aboutHasLongCount && aboutHasLastCore, "About lists every core of a long list");
-        SDLTest_AssertCheck(cvector_size(menu->aboutButton->children) == aboutLines + 2 &&
-            menu->aboutButton->children[0]->label == menu->aboutText,
-            "Each About line gets a label reading the grown text");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Available Cores: 151", true) &&
+            test_MenuHasLabel(menu->aboutButton, "  Text Core", true),
+            "About lists every core of a long list");
         SDL_Libretro_UpdateMenu(menu);
         SDL_Libretro_RenderMenu(menu);
         test_RemoveCoreDir(aboutCoreDir);
@@ -6738,8 +6715,8 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(menu->optionsButton->activeWidget == menu->optionsButton->children[0],
             "Opening a page focuses its first widget");
 
-        // A rebuild keeps the user on the category page they're in, with the
-        // same option focused, rather than sending them back up.
+        // A rebuild while the menu is open keeps the user on the option
+        // they're on, rather than sending them back up to Core Options.
         int placeA = -1;
         int placeB = -1;
         for (unsigned i = 0; i < lr->core.optionCount; i++) {
@@ -6755,24 +6732,23 @@ static int SDLCALL test_Menu(void *arg) {
                 "The categorized options sit on a category page");
             nk_console_set_active_parent(oldPage);
             nk_console_set_active_widget(menu->optionStates[placeB].widget);
-            SDL_Libretro_MenuBuildOptions(menu);
+            lr->core.options[placeA].visible = false;
+            menu->optionsStale = true;
+            SDL_Libretro_UpdateMenu(menu);
+            SDL_Libretro_RenderMenu(menu);
             nk_console* newPage = nk_console_active_parent(menu->console);
-            SDLTest_AssertCheck(newPage != menu->optionsButton && newPage == menu->optionStates[placeB].widget->parent &&
-                SDL_strcmp(newPage->label, "Test Category") == 0,
+            SDLTest_AssertCheck(newPage != menu->optionsButton && newPage == menu->optionStates[placeB].widget->parent,
                 "A rebuild stays on the open category page");
             SDLTest_AssertCheck(newPage->activeWidget == menu->optionStates[placeB].widget,
                 "A rebuild keeps the focused option focused");
 
-            // The focused option going away leaves the page open.
-            lr->core.options[placeB].visible = false;
-            menu->optionsStale = true;
+            // A fresh open starts at the Core Options page.
+            SDL_Libretro_SetMenuOpen(menu, false);
             SDL_Libretro_UpdateMenu(menu);
-            SDL_Libretro_RenderMenu(menu);
-            newPage = nk_console_active_parent(menu->console);
-            SDLTest_AssertCheck(newPage == menu->optionStates[placeA].widget->parent && newPage != menu->optionsButton,
-                "A rebuild that hides the focused option stays on its category page");
-            SDLTest_AssertCheck(newPage->activeWidget == menu->optionStates[placeA].widget,
-                "The page's first widget takes the focus of a hidden option");
+            SDL_Libretro_SetMenuOpen(menu, true);
+            SDL_Libretro_UpdateMenu(menu);
+            SDLTest_AssertCheck(nk_console_active_parent(menu->console) == menu->optionsButton,
+                "Reopening the menu doesn't go back into the category");
         }
 
         // A core with no options to show hides the page, and doesn't leave

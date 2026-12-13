@@ -70,7 +70,7 @@ static bool SDL_Libretro_MenuLoadGameNow(SDL_LibretroMenu* menu, const char* pat
  * file. The core library lists every .info file, with or without one.
  */
 static bool SDL_Libretro_MenuCoreInstalled(const SDL_Libretro_CoreInfo* info) {
-    return info != NULL && info->path != NULL && SDL_GetPathInfo(info->path, NULL);
+    return SDL_GetPathInfo(info->path, NULL);
 }
 
 /**
