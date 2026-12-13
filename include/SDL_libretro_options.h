@@ -112,11 +112,12 @@ static bool SDL_Libretro_CopyOptionValues(const struct retro_core_option_value* 
 static void SDL_Libretro_InitCoreOption(SDL_Libretro* lr, const char* key, const char* defaultValue, const char* desc, const struct retro_core_option_value* values, unsigned valuesMax, const char* info, const char* categoryKey) {
     if (!lr || !key) return;
 
-    SDL_LibretroOption* slot = (SDL_LibretroOption*)SDL_Libretro_GetOption(lr, key);
-    bool reregistered = slot != NULL;
+    // The option set was emptied before registering, so an existing key is a
+    // duplicate within the one call: the first definition wins.
+    if (SDL_Libretro_GetOption(lr, key)) return;
 
     // Grow array if needed
-    if (!reregistered && lr->core.optionCount >= lr->core.optionCapacity) {
+    if (lr->core.optionCount >= lr->core.optionCapacity) {
         unsigned newCap = lr->core.optionCapacity ? lr->core.optionCapacity * 2 : 16;
         SDL_LibretroOption* newOpts = (SDL_LibretroOption*)SDL_realloc(lr->core.options, newCap * sizeof(SDL_LibretroOption));
         if (!newOpts) return;
@@ -124,15 +125,14 @@ static void SDL_Libretro_InitCoreOption(SDL_Libretro* lr, const char* key, const
         lr->core.optionCapacity = newCap;
     }
 
-    // Copy everything up front, so running out of memory leaves any existing
-    // option untouched. Strings are deep-copied and owned by the context.
+    // Strings are deep-copied and owned by the context.
     SDL_LibretroOption copy = {0};
-    copy.key = reregistered ? NULL : SDL_Libretro_Strdup(key);
+    copy.key = SDL_Libretro_Strdup(key);
     copy.defaultValue = SDL_Libretro_Strdup(defaultValue);
     copy.desc = SDL_Libretro_Strdup(desc);
     copy.info = SDL_Libretro_Strdup(info);
     copy.category = SDL_Libretro_Strdup(categoryKey);
-    bool ok = (reregistered || copy.key) && copy.defaultValue && copy.desc && copy.info && copy.category;
+    bool ok = copy.key && copy.defaultValue && copy.desc && copy.info && copy.category;
     ok = ok && SDL_Libretro_CopyOptionValues(values, valuesMax, &copy.values, &copy.valuesCount);
     copy.valuesCapacity = copy.valuesCount;
 
@@ -144,13 +144,10 @@ static void SDL_Libretro_InitCoreOption(SDL_Libretro* lr, const char* key, const
         ok = copy.defaultValue != NULL;
     }
 
-    // Pick the value: a re-registered option keeps its current value while
-    // it's still valid. Otherwise use the saved value, since cores may register
-    // options after the saved core config was loaded (in retro_init() or
-    // retro_load_game()), falling back to the default.
-    const char* current = reregistered ? slot->value : NULL;
-    bool keepCurrent = current && SDL_Libretro_IsOptionValueValid(&copy, current);
-    if (ok && !keepCurrent) {
+    // Start from the saved value, since cores may register options after the
+    // saved core config was loaded (in retro_init() or retro_load_game()),
+    // falling back to the default.
+    if (ok) {
         const char* saved = SDL_Libretro_GetSavedCoreOption(lr, key);
         copy.value = SDL_strdup((saved && SDL_Libretro_IsOptionValueValid(&copy, saved)) ? saved : copy.defaultValue);
         ok = copy.value != NULL;
@@ -168,35 +165,10 @@ static void SDL_Libretro_InitCoreOption(SDL_Libretro* lr, const char* key, const
         return;
     }
 
-    if (!reregistered) {
-        // The core hasn't read a new option yet, so it isn't flagged as updated.
-        // Nor are the saved values SDL_Libretro_LoadCore() applies before the
-        // core has read any variable.
-        copy.visible = true;
-        lr->core.options[lr->core.optionCount++] = copy;
-        SDL_Libretro_PushOptionsChanged(lr);
-        return;
-    }
-
-    // Re-registration: the core may have changed the values, default, or text.
-    SDL_free((void*)slot->defaultValue);
-    SDL_free((void*)slot->desc);
-    SDL_free((void*)slot->info);
-    SDL_free((void*)slot->category);
-    SDL_Libretro_FreeOptionValues(slot->values, slot->valuesCount);
-    slot->defaultValue = copy.defaultValue;
-    slot->desc = copy.desc;
-    slot->info = copy.info;
-    slot->category = copy.category;
-    slot->values = copy.values;
-    slot->valuesCount = copy.valuesCount;
-    slot->valuesCapacity = copy.valuesCapacity;
-    if (!keepCurrent) {
-        SDL_free((void*)slot->value);
-        slot->value = copy.value;
-        lr->core.optionsDirtyCore = true;
-    }
-    SDL_Libretro_MarkOptionsChanged(lr);
+    // The core hasn't read a new option yet, so it isn't flagged as updated.
+    copy.visible = true;
+    lr->core.options[lr->core.optionCount++] = copy;
+    SDL_Libretro_PushOptionsChanged(lr);
 }
 
 static void SDL_Libretro_InitCoreOptionCategory(SDL_Libretro* lr, const char* key, const char* desc, const char* info) {

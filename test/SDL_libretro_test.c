@@ -871,6 +871,8 @@ static int SDLCALL test_SetVariablesLegacy(void *arg) {
         // Empty values are skipped, rather than ending the list.
         { "leg_gap", "Gap; a||b" },
         { "leg_lead", "Lead; |a|b" },
+        // A key listed twice keeps its first definition.
+        { "leg_bool", "Duplicate; x|y" },
         { NULL, NULL },
     };
     bool ok = SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_VARIABLES, vars);
