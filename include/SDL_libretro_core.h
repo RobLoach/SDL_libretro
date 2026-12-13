@@ -1652,6 +1652,7 @@ void SDL_Libretro_Update(SDL_Libretro* lr) {
             lr->core.speedAccumulator -= stepPeriod;
             if (!SDL_Libretro_RewindStepState(lr)) break;
             lr->core.symbols.retro_run();
+            SDL_Libretro_ReleaseSoftwareFramebuffer(lr);
             // Flush while rewindActive, so each step's single samples are reversed on their own.
             SDL_Libretro_FlushSingleSamples(lr);
         }

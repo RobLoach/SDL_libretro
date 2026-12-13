@@ -3781,7 +3781,7 @@ static int SDLCALL test_VideoEdgeCases(void *arg) {
     SDLTest_AssertCheck(rect.x >= 10.0f && rect.y >= 20.0f && rect.x + rect.w <= 110.01f && rect.y + rect.h <= 120.01f,
         "Integer fit below 1x stays within the area, got %g,%g %gx%g", rect.x, rect.y, rect.w, rect.h);
 
-    // A quarter turn snaps the core's width, which is the on-screen height.
+    // A quarter turn swaps the on-screen extents.
     rect = (SDL_FRect){ 0.0f, 0.0f, 500.0f, 700.0f };
     SDL_Libretro_FitRect(lr, &rect, true);
     SDLTest_AssertCheck(SDL_fabsf(rect.w - 480.0f) < 0.01f && SDL_fabsf(rect.h - 640.0f) < 0.01f,
@@ -3793,6 +3793,12 @@ static int SDLCALL test_VideoEdgeCases(void *arg) {
     SDL_Libretro_FitRect(lr, &rect, false);
     SDLTest_AssertCheck(SDL_fabsf(rect.w - 1280.0f) < 0.01f && SDL_fabsf(rect.h - 960.0f) < 0.01f,
         "Integer fit keeps a 4:3 aspect for a 640x240 frame, got %gx%g", rect.w, rect.h);
+
+    // A quarter turn only turns the picture: 3x (960x720) either way.
+    rect = (SDL_FRect){ 0.0f, 0.0f, 800.0f, 1000.0f };
+    SDL_Libretro_FitRect(lr, &rect, true);
+    SDLTest_AssertCheck(SDL_fabsf(rect.w - 720.0f) < 0.01f && SDL_fabsf(rect.h - 960.0f) < 0.01f,
+        "Rotated integer fit of a 640x240 frame is 720x960, got %gx%g", rect.w, rect.h);
     lr->core.width = 320;
     SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_ASPECT);
 

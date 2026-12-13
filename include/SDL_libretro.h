@@ -98,7 +98,7 @@ typedef struct SDL_Libretro SDL_Libretro;
 typedef enum SDL_LibretroFitMode {
     SDL_LIBRETRO_FIT_FIRST = 0, /**< The default fit mode to fit within the destination. */
     SDL_LIBRETRO_FIT_ASPECT = 0, /**< Keep the same aspect ratio, and fit within the confines of the destination. */
-    SDL_LIBRETRO_FIT_INTEGER = 1, /**< Keep the same aspect ratio, with the height (the width when rotated a quarter turn) scaled by a whole multiple of the native size within the confines of the destination. Falls back to SDL_LIBRETRO_FIT_ASPECT when the destination is smaller than the native frame. */
+    SDL_LIBRETRO_FIT_INTEGER = 1, /**< Keep the same aspect ratio, scaling the core's frame height by a whole multiple within the confines of the destination; the width follows the aspect ratio, so it is a whole multiple only for square pixels. Same as SDL_LIBRETRO_FIT_ASPECT when the destination is smaller than the native frame. */
     SDL_LIBRETRO_FIT_STRETCH = 2, /**< Ignore the aspect ratio, and stretch the image to match the destination rectangle. */
     SDL_LIBRETRO_FIT_COUNT = 3 /**< The number of possible fit modes. */
 } SDL_LibretroFitMode;

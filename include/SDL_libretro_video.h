@@ -260,10 +260,9 @@ bool SDL_Libretro_SaveScreenshot(const SDL_Libretro* lr, const char* path) {
  * Shrink `*rect` from the available area to the on-screen rectangle.
  *
  * Letterboxed to the aspect ratio, inverted for a 90/270 turn when
- * `rotated`. In the integer-scale mode, the on-screen height is snapped
- * down to a whole multiple of the native size and the width follows the
- * aspect ratio; an area smaller than the native frame keeps the plain
- * aspect fit.
+ * `rotated`. In the integer-scale mode, the core's height is scaled by a
+ * whole multiple and its width follows the aspect ratio; an area smaller
+ * than the native frame keeps the plain aspect fit.
  */
 static void SDL_Libretro_FitRect(const SDL_Libretro* lr, SDL_FRect* rect, bool rotated) {
     SDL_FRect avail = *rect;
@@ -290,22 +289,21 @@ static void SDL_Libretro_FitRect(const SDL_Libretro* lr, SDL_FRect* rect, bool r
         }
     }
 
-    // Integer scaling: snap the on-screen height (the core's width on a quarter
-    // turn) down to a whole multiple of the native size, and derive the width
-    // from the aspect ratio so non-square pixels keep their shape. The small
-    // bias absorbs the rounding of the letterbox above.
-    if (lr->fitMode == SDL_LIBRETRO_FIT_INTEGER && aspect > 0.0f && lr->core.width > 0 && lr->core.height > 0) {
-        float coreH = rotated ? (float)lr->core.width : (float)lr->core.height;
-        int scale = (int)(rect->h / coreH + 0.001f);
+    // Integer scaling: scale the core's height by a whole multiple and derive
+    // its width from the aspect ratio, so non-square pixels keep their shape.
+    if (lr->fitMode == SDL_LIBRETRO_FIT_INTEGER && srcAspect > 0.0f && lr->core.height > 0) {
+        float unitW = (float)lr->core.height * (rotated ? 1.0f : srcAspect);
+        float unitH = (float)lr->core.height * (rotated ? srcAspect : 1.0f);
+
+        // The aspect ratio is an inexact float, so an exact-multiple area may come up short by a fraction of a pixel: allow half a pixel, clamped below.
+        int scale = (int)SDL_min((avail.w + 0.5f) / unitW, (avail.h + 0.5f) / unitH);
 
         // An area smaller than the native frame keeps the aspect fit rather than overflowing it.
         if (scale >= 1) {
-            float h = SDL_min(coreH * (float)scale, rect->h);
-            float w = SDL_min(h * aspect, rect->w);
-            rect->x += (rect->w - w) * 0.5f;
-            rect->y += (rect->h - h) * 0.5f;
-            rect->w = w;
-            rect->h = h;
+            rect->w = SDL_min(unitW * (float)scale, avail.w);
+            rect->h = SDL_min(unitH * (float)scale, avail.h);
+            rect->x = avail.x + (avail.w - rect->w) * 0.5f;
+            rect->y = avail.y + (avail.h - rect->h) * 0.5f;
         }
     }
 }
