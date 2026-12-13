@@ -7,9 +7,11 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 | `MAX_USERS` | The number of controller ports (default `4`) |
 | `GET_TICKS_NS()` | The nanosecond clock that paces `SDL_Libretro_Update()` and the frame-time callback, e.g. to substitute a fake clock in tests (default `SDL_GetTicksNS()`) |
 | `AUDIO_DEFAULT_LATENCY_MS` | The default audio latency threshold (default `100`) |
+| `AUDIO_MAX_LATENCY_MS` | The highest audio latency in effect; requests above it from the application or the core are clamped (default `512`) |
 | `AUDIO_DEFAULT_SAMPLE_RATE` | The rate used when a core reports no sample rate (default `48000`) |
 | `AUDIO_DRC_MAX_DELTA` | How hard dynamic rate control may bend the audio pitch (default `0.005`) |
 | `MIC_DEFAULT_RATE` | The default microphone sample rate (default `44100`) |
+| `MIC_MAX_QUEUED_MS` | The most captured microphone audio kept for the core; older audio is discarded (default `250`) |
 | `REWIND_DEFAULT_MAX_BYTES` | The default rewind memory limit (default 256 MiB) |
 | `ENABLE_REWIND_DELTA` | Enable the XOR delta between rewind frames to reduce memory at the expense of performance |
 | `ENABLE_PHYSFS` | Enable .zip and .7z loading with PhysFS |

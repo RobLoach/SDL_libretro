@@ -413,6 +413,9 @@ bool SDL_Libretro_Reset(SDL_Libretro* lr) {
         SDL_ClearAudioStream(lr->core.audioStream);
         lr->core.singleSampleCount = 0;
         lr->core.drcDriftAvg = 0.0;
+
+        // Start again with headroom rather than from an empty queue.
+        SDL_Libretro_PrefillAudio(lr);
     }
     return true;
 }
@@ -554,15 +557,15 @@ void SDL_Libretro_Update(SDL_Libretro* lr) {
             lr->core.speedAccumulator = maxAccumulator;
         }
 
-        // Mute audio and neutralize input for the throwaway re-runs that produce the displayed frames while scrubbing backward.
+        // Reverse audio and neutralize input for the re-runs that produce the displayed frames while scrubbing backward.
         lr->rewindActive = true;
         while (lr->core.speedAccumulator >= stepPeriod && maxTicks-- > 0 && !lr->core.shutdown) {
             lr->core.speedAccumulator -= stepPeriod;
             if (!SDL_Libretro_RewindStepState(lr)) break;
             lr->core.symbols.retro_run();
             SDL_Libretro_ReleaseSoftwareFramebuffer(lr);
-            // Flush while rewindActive, so each step's single samples are reversed on their own.
-            SDL_Libretro_FlushSingleSamples(lr);
+            // Flush while rewindActive, so each step's audio is reversed on its own.
+            SDL_Libretro_FlushRewindAudio(lr);
         }
         lr->rewindActive = false;
         // Rewind steps bypass the frame-time callback, so restart its clock for when forward play resumes.
@@ -1145,7 +1148,7 @@ void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
             SDL_ClearAudioStream(lr->core.audioStream);
             // Pitch and consume the reversed audio at the rewind speed, mirroring
             // the forward path (which sets the ratio to speed * drcAdjustment).
-            SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, -speed);
+            SDL_Libretro_SetAudioRatio(lr, -speed);
         }
     }
     else {
@@ -1155,7 +1158,7 @@ void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
     if (lr->core.audioStream && lr->core.speed > 0.0f) {
         lr->core.drcAdjustment = 1.0f;
         lr->core.drcDriftAvg = 0.0;
-        SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, lr->core.speed * lr->core.drcAdjustment);
+        SDL_Libretro_SetAudioRatio(lr, lr->core.speed * lr->core.drcAdjustment);
     }
 }
 

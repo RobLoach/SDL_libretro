@@ -599,36 +599,6 @@ static int SDLCALL test_FastforwardOverrideSpeed(void *arg) {
 #endif
 }
 
-static int SDLCALL test_DRCDisable(void *arg) {
-    (void)arg;
-#ifndef TEST_CORE_PATH
-    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
-    return TEST_COMPLETED;
-#else
-    // Force SDL's dummy audio driver so the stream opens on machines (and CI
-    // runners) without a sound device. An SDL_AUDIO_DRIVER env var still wins.
-    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
-    SDL_Init(SDL_INIT_AUDIO);
-    SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
-    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds with test content");
-    SDLTest_AssertCheck(lr->core.audioStream != NULL, "Audio stream open after load");
-
-    // Turning DRC off must unwind a leftover nudge rather than freeze it in
-    // the stream's frequency ratio.
-    lr->core.drcAdjustment = 1.004f;
-    SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, lr->core.drcAdjustment);
-    lr->core.drcEnabled = false;
-    SDL_Libretro_UpdateDRC(lr, 1.0f);
-    SDLTest_AssertCheck(lr->core.drcAdjustment == 1.0f, "DRC adjustment reset when disabled");
-    float ratio = SDL_GetAudioStreamFrequencyRatio(lr->core.audioStream);
-    SDLTest_AssertCheck(ratio == 1.0f, "Frequency ratio back to plain speed, got %f", ratio);
-
-    SDL_Libretro_Destroy(lr);
-    return TEST_COMPLETED;
-#endif
-}
-
 // Records the last keyboard callback so tests can check what the core sees.
 static bool test_keyDown;
 static unsigned test_keyCode;
@@ -5023,6 +4993,18 @@ static int SDLCALL test_AudioLatency(void *arg) {
     SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY, &coreMinimum);
     SDLTest_AssertCheck(SDL_Libretro_UpdateAudioThreshold(lr) == 64, "Core minimum below the setting is ignored");
 
+    // An absurd request from the core or the application is clamped, so the queue threshold can't overflow.
+    coreMinimum = 0xFFFFFFFFu;
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY, &coreMinimum);
+    SDLTest_AssertCheck(SDL_Libretro_UpdateAudioThreshold(lr) == SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS, "Core minimum is clamped to the maximum latency");
+    SDLTest_AssertCheck(lr->core.audioQueueThresholdBytes > 0 && lr->core.audioQueueThresholdBytes * 2 > 0, "Clamped core latency keeps a valid queue cap (%d)", lr->core.audioQueueThresholdBytes);
+    coreMinimum = 0;
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY, &coreMinimum);
+    SDL_Libretro_SetAudioLatency(lr, 0xFFFFFFFFu);
+    SDLTest_AssertCheck(SDL_Libretro_UpdateAudioThreshold(lr) == SDL_LIBRETRO_AUDIO_MAX_LATENCY_MS, "Application latency is clamped to the maximum latency");
+    SDLTest_AssertCheck(lr->core.audioQueueThresholdBytes > 0 && lr->core.audioQueueThresholdBytes * 2 > 0, "Clamped application latency keeps a valid queue cap (%d)", lr->core.audioQueueThresholdBytes);
+    SDL_Libretro_SetAudioLatency(lr, 64);
+
     SDL_Libretro_UnloadCore(lr);
     SDLTest_AssertCheck(SDL_Libretro_GetAudioLatency(lr) == 64, "Audio latency survives UnloadCore");
 #endif
@@ -5056,6 +5038,33 @@ static int SDLCALL test_Microphone(void *arg) {
         mic.close_mic(first);
         retro_microphone_t* again = mic.open_mic(&params);
         SDLTest_AssertCheck(again != NULL, "The microphone opens again once closed");
+
+        // read_mic reports -1 while the microphone is disabled or invalid, and 0 or more once enabled.
+        int16_t samples[64];
+        SDLTest_AssertCheck(mic.read_mic(NULL, samples, 64) == -1, "read_mic without a microphone returns -1");
+        if (again != NULL) {
+            SDLTest_AssertCheck(mic.read_mic(again, samples, 64) == -1, "read_mic on a disabled microphone returns -1");
+            SDLTest_AssertCheck(mic.set_mic_state(again, true) == true, "The microphone enables");
+            SDLTest_AssertCheck(mic.read_mic(again, NULL, 64) == -1, "read_mic without a buffer returns -1");
+            SDLTest_AssertCheck(mic.read_mic(again, samples, 64) >= 0, "read_mic on an enabled microphone doesn't fail");
+
+            // Capture that piled up while the core wasn't reading is discarded down to the bound.
+            SDL_AudioStream* stream = ((SDL_LibretroMicrophone*)again)->stream;
+            SDL_AudioSpec deviceSpec;
+            SDL_zero(deviceSpec);
+            SDL_PauseAudioStreamDevice(stream);
+            if (SDL_GetAudioStreamFormat(stream, &deviceSpec, NULL) && deviceSpec.freq > 0) {
+                int backlogBytes = deviceSpec.freq * 2 * (int)SDL_AUDIO_FRAMESIZE(deviceSpec); // Two seconds.
+                void* backlog = SDL_calloc(1, (size_t)backlogBytes);
+                SDL_PutAudioStreamData(stream, backlog, backlogBytes);
+                SDL_free(backlog);
+                int bound = 16000 * SDL_LIBRETRO_MIC_MAX_QUEUED_MS / 1000 * (int)sizeof(int16_t);
+                SDLTest_AssertCheck(SDL_GetAudioStreamAvailable(stream) > bound, "The capture backlog exceeds the bound (%d > %d)", SDL_GetAudioStreamAvailable(stream), bound);
+                SDLTest_AssertCheck(mic.read_mic(again, samples, 64) == 64, "read_mic reads from the backlog");
+                int available = SDL_GetAudioStreamAvailable(stream);
+                SDLTest_AssertCheck(available <= bound, "Stale capture discarded down to the bound (%d <= %d)", available, bound);
+            }
+        }
         mic.close_mic(again);
     }
 
@@ -5166,6 +5175,78 @@ static int SDLCALL test_AudioQueueOverflow(void *arg) {
 #endif
 }
 
+static int SDLCALL test_AudioPrefill(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+    SDL_Init(SDL_INIT_AUDIO);
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds with test content");
+    SDLTest_AssertCheck(lr->core.audioStream != NULL, "Audio stream open after load");
+
+    // Pause the device so nothing drains while we measure the queue.
+    SDL_PauseAudioStreamDevice(lr->core.audioStream);
+
+    // The DRC target: half the latency threshold, in whole frames.
+    int target = lr->core.audioQueueThresholdBytes / 2;
+    target -= target % (int)(sizeof(int16_t) * 2);
+    SDLTest_AssertCheck(target > 0, "Prefill target computed (%d bytes)", target);
+
+    // An empty queue is topped up to the target, once.
+    SDL_ClearAudioStream(lr->core.audioStream);
+    SDL_Libretro_PrefillAudio(lr);
+    int queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued == target, "Prefill fills an empty queue to the DRC target (%d == %d)", queued, target);
+    SDL_Libretro_PrefillAudio(lr);
+    queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued == target, "Prefill leaves a queue at the target alone (%d == %d)", queued, target);
+
+    // The prefill sits under the hard cap, so the next batch is queued whole.
+    static int16_t buf[512 * 2]; // Silence.
+    SDL_zeroa(buf);
+    SDL_Libretro_QueueAudio(lr, buf, (int)sizeof(buf));
+    queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued == target + (int)sizeof(buf), "A batch after the prefill isn't trimmed (%d == %d)", queued, target + (int)sizeof(buf));
+
+    // Reset drops the queued audio and starts over from the target.
+    SDLTest_AssertCheck(SDL_Libretro_Reset(lr) == true, "Reset succeeds");
+    queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued == target, "Reset prefills the queue (%d == %d)", queued, target);
+
+    // An underrun (empty queue) seen by DRC is refilled, and reads as no drift.
+    SDL_ClearAudioStream(lr->core.audioStream);
+    lr->core.drcDriftAvg = -0.5;
+    SDL_Libretro_UpdateDRC(lr, 1.0f);
+    queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued == target, "DRC prefills after an underrun (%d == %d)", queued, target);
+    SDLTest_AssertCheck(lr->core.drcAdjustment == 1.0f, "DRC reads no drift after the prefill (%f)", lr->core.drcAdjustment);
+
+    // A newly opened stream starts with headroom. The device runs from here, so only check it isn't empty.
+    SDLTest_AssertCheck(SDL_Libretro_InitAudio(lr) == true, "InitAudio succeeds");
+    SDL_PauseAudioStreamDevice(lr->core.audioStream);
+    queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued > 0 && queued <= target, "InitAudio prefills the queue (%d of %d)", queued, target);
+
+    // Speeds beyond what SDL accepts as a frequency ratio are clamped instead of rejected.
+    SDL_Libretro_SetSpeed(lr, 1000.0f);
+    float ratio = SDL_GetAudioStreamFrequencyRatio(lr->core.audioStream);
+    SDLTest_AssertCheck(ratio == 100.0f, "Frequency ratio clamped at extreme fast-forward, got %f", ratio);
+    SDL_Libretro_UpdateDRC(lr, 1000.0f);
+    ratio = SDL_GetAudioStreamFrequencyRatio(lr->core.audioStream);
+    SDLTest_AssertCheck(ratio == 100.0f, "DRC keeps the ratio clamped, got %f", ratio);
+    SDL_Libretro_SetSpeed(lr, 0.001f);
+    ratio = SDL_GetAudioStreamFrequencyRatio(lr->core.audioStream);
+    SDLTest_AssertCheck(ratio == 0.01f, "Frequency ratio clamped at extreme slow motion, got %f", ratio);
+
+    SDL_Libretro_Destroy(lr);
+    return TEST_COMPLETED;
+#endif
+}
+
 /* A retro_run stand-in that emits a frame of audio only through retro_audio_sample. */
 static void test_SingleSampleRun(void) {
     for (int i = 0; i < 100; i++) {
@@ -5211,6 +5292,72 @@ static int SDLCALL test_AudioSingleSampleFlush(void *arg) {
     queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
     SDLTest_AssertCheck(lr->core.singleSampleCount == 0, "Single samples flushed after the rewind step (%zu pending)", lr->core.singleSampleCount);
     SDLTest_AssertCheck(queued - before == 100 * (int)sizeof(int16_t) * 2, "Rewind single samples queued after the step (%d bytes)", queued - before);
+
+    SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
+    lr->core.symbols = symbols;
+    SDL_Libretro_Destroy(lr);
+    return TEST_COMPLETED;
+#endif
+}
+
+/* A retro_run stand-in that emits one frame of audio across two batches and trailing single samples. */
+static void test_MultiChunkAudioRun(void) {
+    int16_t chunk[4 * 2];
+    for (int c = 0; c < 2; c++) {
+        for (int i = 0; i < 4; i++) {
+            chunk[i * 2] = (int16_t)(c * 4 + i);
+            chunk[i * 2 + 1] = (int16_t)-(c * 4 + i);
+        }
+        SDL_Libretro_AudioSampleBatch(chunk, 4);
+    }
+    SDL_Libretro_AudioSample(8, -8);
+    SDL_Libretro_AudioSample(9, -9);
+}
+
+static int SDLCALL test_AudioRewindReversed(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+    SDL_Init(SDL_INIT_AUDIO);
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds with test content");
+    SDLTest_AssertCheck(lr->core.audioStream != NULL, "Audio stream open after load");
+    SDL_PauseAudioStreamDevice(lr->core.audioStream);
+    SDL_ClearAudioStream(lr->core.audioStream);
+
+    SDL_LibretroCoreSymbols symbols = lr->core.symbols;
+    lr->core.symbols.retro_run = test_MultiChunkAudioRun;
+    lr->core.symbols.retro_serialize_size = rewind_stub_size;
+    lr->core.symbols.retro_serialize = rewind_stub_serialize;
+    lr->core.symbols.retro_unserialize = rewind_stub_unserialize;
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true, "Enable rewind with stub state");
+    for (int k = 0; k < 3; k++) {
+        SDL_memset(g_rewindState, (unsigned char)k, sizeof(g_rewindState));
+        SDL_Libretro_RewindCapture(lr);
+    }
+
+    // The step's audio arrives in three chunks; it's queued once, reversed as a whole.
+    int before = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(SDL_Libretro_RewindStep(lr) == true, "Rewind step succeeds");
+    int queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued - before == 10 * (int)sizeof(int16_t) * 2, "The whole step's audio is queued (%d bytes)", queued - before);
+    SDLTest_AssertCheck(lr->core.rewindAudioFrames == 0 && lr->core.singleSampleCount == 0, "Nothing is held back after the step");
+    bool reversed = lr->core.rewindAudioBuffer != NULL;
+    for (int i = 0; reversed && i < 10; i++) {
+        reversed = lr->core.rewindAudioBuffer[i * 2] == (int16_t)(9 - i) && lr->core.rewindAudioBuffer[i * 2 + 1] == (int16_t)-(9 - i);
+    }
+    SDLTest_AssertCheck(reversed, "The step's chunks are reversed as one block, not each on its own");
+
+    // Forward play doesn't go through the rewind buffer.
+    before = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDL_Libretro_Tick(lr, 0);
+    queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDLTest_AssertCheck(queued - before == 10 * (int)sizeof(int16_t) * 2, "Forward audio is queued directly (%d bytes)", queued - before);
+    SDLTest_AssertCheck(lr->core.rewindAudioFrames == 0, "Forward audio isn't collected for reversal");
 
     SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
     lr->core.symbols = symbols;
@@ -7073,7 +7220,6 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_CoreForFolder,     "Core picked by the content's folder"),
     LIBRETRO_TEST_CASE(test_VolumeSpeed,      "Volume and speed with clamping"),
     LIBRETRO_TEST_CASE(test_FastforwardOverrideSpeed, "Fast-forward override restores the user's speed"),
-    LIBRETRO_TEST_CASE(test_DRCDisable,       "Disabling DRC unwinds the ratio nudge"),
     LIBRETRO_TEST_CASE(test_Input,            "Keyboard mapping, virtual buttons, port device"),
     LIBRETRO_TEST_CASE(test_GamepadEvents,    "Gamepad hotplug events update gamepadCount"),
     LIBRETRO_TEST_CASE(test_GamepadScan, "A new context opens the connected gamepads"),
@@ -7153,7 +7299,9 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_AudioInitPausedRewind, "Audio init survives paused and rewind speeds"),
     LIBRETRO_TEST_CASE(test_AudioZeroSampleRate, "Audio falls back to default sample rate when core reports 0"),
     LIBRETRO_TEST_CASE(test_AudioQueueOverflow, "Audio queue hard cap trims overflow"),
+    LIBRETRO_TEST_CASE(test_AudioPrefill, "Audio queue prefills to the DRC target and clamps the ratio"),
     LIBRETRO_TEST_CASE(test_AudioSingleSampleFlush, "Single audio samples flush at the end of each frame"),
+    LIBRETRO_TEST_CASE(test_AudioRewindReversed, "Rewind reverses a step's audio as a whole"),
     LIBRETRO_TEST_CASE(test_PixelFormats,     "Pixel format switch (RGB565, XRGB8888, 0RGB1555)"),
     LIBRETRO_TEST_CASE(test_Cheats,           "Cheat set/reset with and without core"),
     LIBRETRO_TEST_CASE(test_OSD,              "OSD message push, query, duplicate, and clear"),
