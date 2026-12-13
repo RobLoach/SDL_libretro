@@ -2859,6 +2859,65 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
     }
     SDL_free(expected);
 
+    // A mode with neither READ nor WRITE opens nothing, not even from the archive.
+    SDLTest_AssertCheck(lr->vfs_interface.open(lr->core.contentPath, 0, 0) == NULL,
+        "PhysFS VFS open without READ or WRITE fails");
+
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDL_Libretro_Destroy(lr);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
+static int SDLCALL test_PhysFSForeignMount(void *arg) {
+#if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_ZIP_PATH)
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_ZIP_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetRenderer(lr, renderer);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+
+    // The application (or another context) has the archive mounted already.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
+    SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, "app") == true, "Application mounts the zip");
+
+    // PhysFS would report success without mounting anything: the load fails,
+    // frees the stream's buffer, and leaves the application's mount alone.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame_IO(lr, SDL_IOFromFile(TEST_CONTENT_ZIP_PATH, "rb"), TEST_CONTENT_ZIP_PATH, true) == false,
+        "PhysFS_LoadGame_IO fails for an archive mounted by someone else");
+    SDLTest_AssertCheck(SDL_strstr(SDL_GetError(), "already mounted") != NULL, "Error names the cause, got '%s'", SDL_GetError());
+    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "The foreign mount is not recorded as the context's");
+    SDLTest_AssertCheck(PHYSFS_getMountPoint(TEST_CONTENT_ZIP_PATH) != NULL, "The application's mount survives a stream load");
+
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_CONTENT_ZIP_PATH) == false,
+        "PhysFS_LoadGame fails for an archive mounted by someone else");
+    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "The foreign mount is still not recorded");
+    SDLTest_AssertCheck(PHYSFS_getMountPoint(TEST_CONTENT_ZIP_PATH) != NULL, "The application's mount survives a path load");
+
+#ifdef SDL_LIBRETRO_ENABLE_MENU
+    // The menu's peek doesn't unmount it either.
+    char inner[SDL_LIBRETRO_MAX_PATH];
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_PeekContent(lr, TEST_CONTENT_ZIP_PATH, "", inner, sizeof(inner)) == false,
+        "PeekContent leaves an archive mounted by someone else alone");
+    SDLTest_AssertCheck(PHYSFS_getMountPoint(TEST_CONTENT_ZIP_PATH) != NULL, "The application's mount survives a peek");
+#endif
+
+    // Once the application lets go of it, the archive loads as usual.
+    SDLTest_AssertCheck(SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH) == true, "Application unmounts the zip");
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_CONTENT_ZIP_PATH) == true,
+        "PhysFS_LoadGame succeeds once the archive is free");
+    SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_CONTENT_ZIP_PATH) == 0,
+        "Mount source is the zip, got '%s'", lr->physfsMountSource);
+
     SDL_Libretro_PhysFS_Quit(lr);
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
@@ -6779,6 +6838,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
 #ifdef TEST_CONTENT_ZIP_PATH
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameZip, "Load game out of a zip via PhysFS"),
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameZipFullpath, "need_fullpath content inside a zip served via the VFS"),
+    LIBRETRO_TEST_CASE(test_PhysFSForeignMount, "Archives mounted by someone else are left alone"),
     LIBRETRO_TEST_CASE(test_PhysFSBlockExtract, "block_extract cores receive the raw archive"),
     LIBRETRO_TEST_CASE(test_PhysFSBlockExtractLibrary, "block_extract library cores receive the raw archive"),
     LIBRETRO_TEST_CASE(test_PhysFSNonZip,      "PhysFS loader passes non-zip content through"),
