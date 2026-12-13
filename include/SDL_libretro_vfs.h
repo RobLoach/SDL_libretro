@@ -111,6 +111,9 @@ static struct retro_vfs_file_handle* SDL_Libretro_VFS_Open(const char* path, uns
     bool read = (mode & RETRO_VFS_FILE_ACCESS_READ) != 0;
     bool write = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
 
+    // At least one of READ or WRITE is required.
+    if (!read && !write) return NULL;
+
     // UPDATE_EXISTING must preserve existing contents rather than truncate,
     // and must not create a missing file: "r+b" does both, with or without
     // read access.
