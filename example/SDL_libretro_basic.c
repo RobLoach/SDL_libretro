@@ -18,29 +18,26 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS);
-
-    SDL_Window* window;
-    SDL_Renderer* renderer;
-    SDL_CreateWindowAndRenderer("SDL_libretro_basic", 800, 600, SDL_WINDOW_RESIZABLE, &window, &renderer);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS) ||
+        !SDL_CreateWindowAndRenderer("SDL_libretro_basic", 800, 600, SDL_WINDOW_RESIZABLE, &window, &renderer)) {
+        SDL_Log("Failed to initialize SDL: %s", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
 
     // Create the libretro environment.
     SDL_Libretro* lr = SDL_Libretro_Create();
 
-    // Load the core.
-    if (!SDL_Libretro_LoadCore(lr, corePath)) {
-        SDL_Log("Failed to load core: %s", SDL_GetError());
-        return 1;
-    }
-
-    // Load the game.
-    if (!SDL_Libretro_LoadGame(lr, gamePath)) {
-        SDL_Log("Failed to load game: %s", SDL_GetError());
-        return 1;
+    // Load the core and the game.
+    bool running = SDL_Libretro_LoadCore(lr, corePath) && SDL_Libretro_LoadGame(lr, gamePath);
+    int result = running ? 0 : 1;
+    if (!running) {
+        SDL_Log("Failed to load: %s", SDL_GetError());
     }
 
     // Run until the window closes or the core asks to shut down.
-    bool running = true;
     while (running && !SDL_Libretro_ShouldQuit(lr)) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -69,5 +66,5 @@ int main(int argc, char* argv[]) {
     SDL_DestroyWindow(window);
     SDL_Quit();
 
-    return 0;
+    return result;
 }

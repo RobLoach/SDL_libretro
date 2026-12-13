@@ -19,7 +19,8 @@
  *     pixelated  Keep upscaled pixels crisp instead of smoothed (true).
  *     canvasId   id for the created canvas ('canvas').
  *     onReady    Called with the handle once the runtime is initialized.
- *     onError    Called with an Error when the script fails to load.
+ *     onError    Called with an Error when the script fails to load. The canvas
+ *                is removed again, so embed() can be retried.
  *
  * The emulator takes keyboard input while its canvas has focus, which clicking
  * it gives, so the rest of the page keeps its keyboard.
@@ -80,8 +81,10 @@
                 canvas: canvas,
                 arguments: options.arguments || [],
                 preRun: [function () {
-                    ENV.SDL_EMSCRIPTEN_CANVAS_SELECTOR = selector;
-                    ENV.SDL_EMSCRIPTEN_KEYBOARD_ELEMENT = selector;
+                    // ENV is exported through -sEXPORTED_RUNTIME_METHODS.
+                    var env = handle.module.ENV;
+                    env.SDL_EMSCRIPTEN_CANVAS_SELECTOR = selector;
+                    env.SDL_EMSCRIPTEN_KEYBOARD_ELEMENT = selector;
                 }],
                 onRuntimeInitialized: function () {
                     if (options.onReady) {
@@ -98,6 +101,15 @@
         script.src = options.script || 'SDL_libretro.js';
         script.async = true;
         script.onerror = function () {
+            // Nothing started, so undo the setup and let embed() be retried.
+            script.remove();
+            canvas.remove();
+            if (global.Module === handle.module) {
+                global.Module = undefined;
+            }
+            if (current === handle) {
+                current = null;
+            }
             var error = new Error('SDL_libretro.embed: failed to load ' + script.src);
             if (options.onError) {
                 options.onError(error);
