@@ -22,12 +22,14 @@ static void SDL_Libretro_PushOptionsChanged(SDL_Libretro* lr) {
 /**
  * Flags a change only the application needs to see (visibility, text) for
  * SDL_Libretro_AreOptionsDirty(), and reports it. GET_VARIABLE_UPDATE is left
- * alone, since no value changed.
+ * alone, since no value changed. The revision counter lets the menu notice
+ * the change without clearing the application's flag.
  *
  * @internal
  */
 static void SDL_Libretro_MarkOptionsChanged(SDL_Libretro* lr) {
     lr->core.optionsDirtyApp = true;
+    lr->optionsRevision++;
     SDL_Libretro_PushOptionsChanged(lr);
 }
 
