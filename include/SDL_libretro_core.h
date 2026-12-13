@@ -1142,6 +1142,7 @@ void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
     if (SDL_isnanf(speed)) return;
     speed = SDL_clamp(speed, -SDL_LIBRETRO_MAX_SPEED, SDL_LIBRETRO_MAX_SPEED);
 
+    bool wasStopped = lr->core.speed <= 0.0f;
     if (speed < 0.0f && lr->rewindEnabled && lr->rewindReference) {
         lr->core.speed = speed;
         if (lr->core.audioStream) {
@@ -1161,6 +1162,9 @@ void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
         lr->core.drcAdjustment = 1.0f;
         lr->core.drcDriftAvg = 0.0;
         SDL_Libretro_SetAudioRatio(lr, lr->core.speed * lr->core.drcAdjustment);
+
+        // The queue drained while paused or rewinding, so resume with headroom.
+        if (wasStopped) SDL_Libretro_PrefillAudio(lr);
     }
 }
 
