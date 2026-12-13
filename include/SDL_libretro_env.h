@@ -1358,6 +1358,12 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             return true;
         }
 
+        case 42:
+        case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS: {
+            // Completely ignore a request for achievements support, for now.
+            return false;
+        }
+
         // Anything else, including commands the library chooses not to
         // implement (camera, location, hardware rendering, achievements):
         // let the application implement the command through an event watch
