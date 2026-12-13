@@ -10,7 +10,7 @@ include(FetchContent)
 FetchContent_Declare(
     SDL_PhysFS
     GIT_REPOSITORY https://github.com/RobLoach/SDL_PhysFS.git
-    GIT_TAG 7ad3eb1
+    GIT_TAG 130487d
 )
 FetchContent_MakeAvailable(SDL_PhysFS)
 
