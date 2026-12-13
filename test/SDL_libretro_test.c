@@ -3830,6 +3830,9 @@ static int SDLCALL test_PointerLightgun(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
+    // Created before the gamepad subsystem is up, so port 0 is the virtual
+    // gamepad whatever is plugged into the machine.
+    SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
 
@@ -3838,9 +3841,12 @@ static int SDLCALL test_PointerLightgun(void *arg) {
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-    SDL_JoystickID jid = SDL_AttachVirtualJoystick(&desc);
+    SDL_Event added;
+    SDL_zero(added);
+    added.type = SDL_EVENT_GAMEPAD_ADDED;
+    added.gdevice.which = SDL_AttachVirtualJoystick(&desc);
+    SDL_Libretro_HandleEvent(lr, &added);
 
-    SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
 
     // The image is letterboxed: 100..300 across, the full 200 down.
@@ -3876,8 +3882,6 @@ static int SDLCALL test_PointerLightgun(void *arg) {
     // The deprecated lightgun ids are relative, like the mouse.
     PushMouseMotion(lr, 150.0f, 150.0f, 6.0f, -4.0f);
     SDL_Libretro_InputPoll();
-    lr->core.inputMouseX = 150.0f;
-    lr->core.inputMouseY = 150.0f;
     SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_X) == 6, "LIGHTGUN_X is the frame's motion");
     SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_Y) == -4, "LIGHTGUN_Y is the frame's motion");
     SDL_Libretro_InputPoll();
@@ -3899,7 +3903,7 @@ static int SDLCALL test_PointerLightgun(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELUP) == 0, "Flipped wheel doesn't scroll up");
 
     // Only the X and Y ids exist on a stick.
-    SDLTest_AssertCheck(jid != 0 && lr->gamepads[0] != NULL, "Create opened the connected gamepad");
+    SDLTest_AssertCheck(lr->gamepads[0] != NULL, "Virtual gamepad is on port 0");
     if (lr->gamepads[0]) {
         SDL_SetJoystickVirtualAxis(SDL_GetGamepadJoystick(lr->gamepads[0]), SDL_GAMEPAD_AXIS_LEFTY, 12345);
         SDL_UpdateJoysticks();
@@ -3927,7 +3931,7 @@ static int SDLCALL test_PointerLightgun(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELDOWN) == 0, "Wheel while paused is dropped");
 
     SDL_Libretro_Destroy(lr);
-    SDL_DetachVirtualJoystick(jid);
+    SDL_DetachVirtualJoystick(added.gdevice.which);
     SDL_Quit();
     return TEST_COMPLETED;
 #endif
