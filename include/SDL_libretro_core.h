@@ -76,6 +76,8 @@ static void SDL_Libretro_ReserveEvents(void) {
  * The context starts with default settings: full volume, normal speed, the
  * default keyboard and gamepad mappings, and "SDL_libretro" as the username.
  * The first call in a process also reserves the SDL_EVENT_LIBRETRO event range.
+ * Gamepads that are already connected are opened when SDL_INIT_GAMEPAD has
+ * been initialized; later ones come in through SDL_Libretro_HandleEvent().
  * Only one context can have a core loaded at a time.
  *
  * @returns the new context, or NULL on allocation failure; call SDL_GetError() for more information. Free it with SDL_Libretro_Destroy().
@@ -123,6 +125,9 @@ SDL_Libretro* SDL_Libretro_Create(void) {
     for (unsigned port = 0; port < SDL_LIBRETRO_MAX_USERS; port++) {
         SDL_memcpy(lr->gamepadButtons[port], SDL_Libretro_DefaultGamepadButtons, sizeof(lr->gamepadButtons[port]));
     }
+
+    // Gamepads connected before the context existed won't send an added event.
+    SDL_Libretro_ScanGamepads(lr);
 
     return lr;
 }
@@ -887,6 +892,9 @@ static bool SDL_Libretro_FinishGameLoad(SDL_Libretro* lr) {
     lr->core.gameLoaded = true;
     lr->core.frameRun = false;
 
+    // Mouse motion from before the game was loaded isn't meant for it.
+    SDL_Libretro_ResetMouseAccumulators(lr);
+
     // Re-apply the app's port devices; cores expect them after retro_load_game().
     for (unsigned port = 0; port < SDL_LIBRETRO_MAX_USERS; port++) {
         if (lr->core.portDeviceMap[port] != RETRO_DEVICE_JOYPAD) {
@@ -1644,6 +1652,8 @@ void SDL_Libretro_Update(SDL_Libretro* lr) {
     // Paused: Do nothing when speed is zero. The frame-time clock restarts on resume, so the pause isn't reported as one long frame.
     if (lr->core.speed == 0.0f) {
         lr->core.runloop_frame_time_last = 0;
+        // Mouse motion made while paused isn't meant for the game.
+        SDL_Libretro_ResetMouseAccumulators(lr);
         return;
     }
 

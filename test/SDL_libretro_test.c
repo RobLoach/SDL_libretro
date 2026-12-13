@@ -705,8 +705,10 @@ static int SDLCALL test_Input(void *arg) {
    virtual joysticks, verifying gamepadCount tracks the highest occupied
    slot + 1 through additions and removals. */
 static int SDLCALL test_GamepadEvents(void *arg) {
-    SDL_Init(SDL_INIT_GAMEPAD);
+    // Created before the gamepad subsystem is up, so nothing is scanned and the
+    // count doesn't depend on what is plugged into the machine.
     SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Init(SDL_INIT_GAMEPAD);
 
     SDLTest_AssertCheck(lr->gamepadCount == 0, "gamepadCount 0 on fresh context");
 
@@ -731,6 +733,23 @@ static int SDLCALL test_GamepadEvents(void *arg) {
     SDL_Libretro_HandleEvent(lr, &ev);
     SDLTest_AssertCheck(lr->gamepads[1] != NULL, "Slot 1 filled after second add");
     SDLTest_AssertCheck(lr->gamepadCount == 2, "gamepadCount 2 after second add, got %u", lr->gamepadCount);
+
+    // A repeated add for an open gamepad doesn't take a second port.
+    SDL_Libretro_HandleEvent(lr, &ev);
+    SDLTest_AssertCheck(lr->gamepads[2] == NULL && lr->gamepadCount == 2,
+        "Repeated add is ignored, got %u", lr->gamepadCount);
+
+    // A context created while gamepads are connected opens them without events.
+    SDL_Libretro* scanned = SDL_Libretro_Create();
+    bool found1 = false, found2 = false;
+    for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
+        if (!scanned->gamepads[i]) continue;
+        if (SDL_GetGamepadID(scanned->gamepads[i]) == jid1) found1 = true;
+        if (SDL_GetGamepadID(scanned->gamepads[i]) == jid2) found2 = true;
+    }
+    SDLTest_AssertCheck(found1 && found2, "Create opens the connected gamepads");
+    SDLTest_AssertCheck(scanned->gamepadCount >= 2, "Create counts the connected gamepads, got %u", scanned->gamepadCount);
+    SDL_Libretro_Destroy(scanned);
 
     // Removing slot 0 leaves slot 1 occupied, so the count stays 2.
     SDL_zero(ev);
@@ -3801,6 +3820,119 @@ static int SDLCALL test_MousePort(void *arg) {
 #endif
 }
 
+/* The pointer only presses inside the image, the lightgun reports -0x8000 out
+   of bounds and relative motion on its deprecated ids, the wheel honours a
+   flipped direction, stick ids are validated, and mouse deltas made while the
+   core isn't running are dropped. */
+static int SDLCALL test_PointerLightgun(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    SDL_JoystickID jid = SDL_AttachVirtualJoystick(&desc);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+
+    // The image is letterboxed: 100..300 across, the full 200 down.
+    lr->core.renderDstRect = (SDL_FRect){ 100.0f, 0.0f, 200.0f, 200.0f };
+
+    // Inside the image, with the left button held.
+    lr->core.inputMouseX = 150.0f;
+    lr->core.inputMouseY = 150.0f;
+    lr->core.inputMouseButtons = SDL_BUTTON_LMASK;
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 1, "Pointer pressed inside the image");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 1, "Pointer count 1 inside the image");
+    int16_t gx = SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
+    int16_t gy = SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
+    SDLTest_AssertCheck(SDL_abs(gx - (-16383)) <= 2 && SDL_abs(gy - 16383) <= 2, "Lightgun aims inside the image, got %d,%d", gx, gy);
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) == 1, "Lightgun trigger follows the left button");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) == 0, "No reload while aiming on screen");
+
+    // On the letterbox bar: the pointer clamps to the edge but isn't pressed,
+    // and the lightgun is out of bounds.
+    lr->core.inputMouseX = 50.0f;
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) == -0x7FFF, "Pointer clamps to the edge off screen");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0, "Pointer not pressed on the letterbox");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 0, "Pointer count 0 on the letterbox");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) == -0x8000, "Lightgun X out of bounds is -0x8000");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) == -0x8000, "Lightgun Y out of bounds is -0x8000");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) == 1, "Offscreen trigger pull reloads");
+
+    // Released inside the image.
+    lr->core.inputMouseX = 150.0f;
+    lr->core.inputMouseButtons = 0;
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0, "Pointer not pressed without the button");
+
+    // The deprecated lightgun ids are relative, like the mouse.
+    PushMouseMotion(lr, 150.0f, 150.0f, 6.0f, -4.0f);
+    SDL_Libretro_InputPoll();
+    lr->core.inputMouseX = 150.0f;
+    lr->core.inputMouseY = 150.0f;
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_X) == 6, "LIGHTGUN_X is the frame's motion");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_Y) == -4, "LIGHTGUN_Y is the frame's motion");
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_X) == 0, "LIGHTGUN_X is zero without motion");
+
+    // A flipped wheel is turned back around.
+    SDL_Event wheel;
+    SDL_zero(wheel);
+    wheel.type = SDL_EVENT_MOUSE_WHEEL;
+    wheel.wheel.y = 1.0f;
+    wheel.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELUP) == 1, "Normal wheel scrolls up");
+    wheel.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELDOWN) == 1, "Flipped wheel scrolls down");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELUP) == 0, "Flipped wheel doesn't scroll up");
+
+    // Only the X and Y ids exist on a stick.
+    SDLTest_AssertCheck(jid != 0 && lr->gamepads[0] != NULL, "Create opened the connected gamepad");
+    if (lr->gamepads[0]) {
+        SDL_SetJoystickVirtualAxis(SDL_GetGamepadJoystick(lr->gamepads[0]), SDL_GAMEPAD_AXIS_LEFTY, 12345);
+        SDL_UpdateJoysticks();
+        int16_t ay = SDL_Libretro_InputState(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+        SDLTest_AssertCheck(ay == 12345, "ANALOG_Y reads the stick, got %d", ay);
+        SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, 2) == 0, "Unknown stick id reports 0");
+    }
+
+    // Motion and wheel from before the game loaded aren't delivered to it.
+    PushMouseMotion(lr, 0.0f, 0.0f, 40.0f, 40.0f);
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_LoadGame(lr, NULL);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) == 0, "Motion before the game load is dropped");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELDOWN) == 0, "Wheel before the game load is dropped");
+
+    // Nor is what happens while paused.
+    SDL_Libretro_SetSpeed(lr, 0.0f);
+    PushMouseMotion(lr, 0.0f, 0.0f, 40.0f, 40.0f);
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_Update(lr);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) == 0, "Motion while paused is dropped");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELDOWN) == 0, "Wheel while paused is dropped");
+
+    SDL_Libretro_Destroy(lr);
+    SDL_DetachVirtualJoystick(jid);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_Rotation(void *arg) {
 #ifndef TEST_CORE_PATH
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
@@ -6267,6 +6399,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_Rotation,          "Rotation-aware fit rect and pointer mapping"),
     LIBRETRO_TEST_CASE(test_MouseMotion,       "Mouse deltas come from relative motion events"),
     LIBRETRO_TEST_CASE(test_MousePort,         "Mouse, pointer, and lightgun answer one port"),
+    LIBRETRO_TEST_CASE(test_PointerLightgun,   "Pointer press, lightgun bounds, wheel, and stale mouse deltas"),
     LIBRETRO_TEST_CASE(test_InputDescriptorCopy, "Input descriptors and controller info are deep-copied"),
     LIBRETRO_TEST_CASE(test_LoadGameFailure,   "Failed load resets content state cleanly"),
     LIBRETRO_TEST_CASE(test_EnvCopyAllocFailure, "Env copies fail cleanly when allocation fails"),
