@@ -6950,19 +6950,22 @@ static int SDLCALL test_Menu(void *arg) {
     if (menuSave != NULL) {
         SDLTest_AssertCheck(menuSave->settingsDirty == false, "Creating a menu leaves nothing to save");
 
-        // A fullscreen request the window hasn't confirmed yet is saved as
-        // asked; once the window settles, its live state is saved instead.
-        menuSave->fullscreenRequest = 1;
+        // The fullscreen preference saved is the one asked for, even before
+        // the window follows; a change made outside the menu is picked up
+        // from the window's events.
+        menuSave->fullscreenChecked = nk_true;
+        SDL_Libretro_MenuSyncSettings(menuSave);
         SDL_Libretro_MenuSaveState(menuSave);
         SDLTest_AssertCheck(INI_GetBoolean(lrSave->ini, NULL, "menufullscreen", false) == true,
-            "A pending fullscreen request is saved as asked");
-        SDL_Event settled;
-        SDL_zero(settled);
-        settled.type = SDL_EVENT_WINDOW_LEAVE_FULLSCREEN;
-        SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menuSave, &settled) == false, "Fullscreen window events pass through");
+            "A fullscreen request is saved as asked");
+        SDL_Event left;
+        SDL_zero(left);
+        left.type = SDL_EVENT_WINDOW_LEAVE_FULLSCREEN;
+        left.window.windowID = SDL_GetWindowID(lrSave->window);
+        SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menuSave, &left) == false, "Fullscreen window events pass through");
         SDL_Libretro_MenuSaveState(menuSave);
         SDLTest_AssertCheck(INI_GetBoolean(lrSave->ini, NULL, "menufullscreen", true) == false,
-            "A settled window saves its live fullscreen state");
+            "Leaving fullscreen outside the menu is saved");
 
         // Closing the menu after a change writes the config straight away.
         SDL_Libretro_SetMenuOpen(menuSave, true);

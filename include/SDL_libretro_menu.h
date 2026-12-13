@@ -324,8 +324,7 @@ struct SDL_LibretroMenu {
     int uiScaleIndex; /**< 0 = Auto (resolution-based), 1..4 = fixed multiplier; defaults to 2. */
     SDL_LibretroMenuStyle style; /**< The active menu style. */
     int filterIndex; /**< 0 = Nearest, 1 = Linear. */
-    nk_bool fullscreenChecked;
-    int fullscreenRequest; /**< The fullscreen state last asked of the window (0 or 1) until the window confirms it, or -1 when none is pending; fullscreen can be applied asynchronously. */
+    nk_bool fullscreenChecked; /**< The fullscreen state asked for, which is what gets saved; the window can take a while to follow. */
     nk_bool vsyncChecked;
     nk_bool muteChecked;
     nk_bool rewindChecked;
@@ -626,7 +625,6 @@ static void SDL_Libretro_MenuFilterChanged(nk_console* widget, void* user_data) 
 static void SDL_Libretro_MenuFullscreenChanged(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
     SDL_SetWindowFullscreen(menu->lr->window, menu->fullscreenChecked == nk_true);
-    menu->fullscreenRequest = menu->fullscreenChecked == nk_true ? 1 : 0;
     menu->settingsDirty = true;
 }
 
@@ -788,7 +786,7 @@ static void SDL_Libretro_MenuLoadState(SDL_LibretroMenu* menu) {
     // Default the UI scale to 2x; a saved choice (including an explicit Auto)
     // overrides it below.
     menu->uiScaleIndex = 2;
-    menu->fullscreenRequest = -1;
+    menu->fullscreenChecked = (nk_bool)((SDL_GetWindowFlags(lr->window) & SDL_WINDOW_FULLSCREEN) != 0);
     SDL_Libretro_MenuLoadHotkeys(menu);
     if (lr->ini != NULL) {
         Sint64 savedStyle = INI_GetInt(lr->ini, NULL, "menutheme", (Sint64)style);
@@ -803,9 +801,8 @@ static void SDL_Libretro_MenuLoadState(SDL_LibretroMenu* menu) {
             }
         }
         if (INI_HasValue(lr->ini, NULL, "menufullscreen")) {
-            bool fullscreen = INI_GetBoolean(lr->ini, NULL, "menufullscreen", false);
-            SDL_SetWindowFullscreen(lr->window, fullscreen);
-            menu->fullscreenRequest = fullscreen ? 1 : 0;
+            menu->fullscreenChecked = (nk_bool)INI_GetBoolean(lr->ini, NULL, "menufullscreen", false);
+            SDL_SetWindowFullscreen(lr->window, menu->fullscreenChecked == nk_true);
         }
         if (INI_HasValue(lr->ini, NULL, "menuvsync")) {
             SDL_SetRenderVSync(lr->renderer, INI_GetBoolean(lr->ini, NULL, "menuvsync", false) ? 1 : 0);
@@ -839,19 +836,7 @@ static void SDL_Libretro_MenuSaveState(SDL_LibretroMenu* menu) {
     }
     INI_SetInt(lr->ini, NULL, "menutheme", (Sint64)menu->style);
     INI_SetInt(lr->ini, NULL, "menuuiscale", (Sint64)menu->uiScaleIndex);
-    // The live window state rather than the checkbox, which is only synced
-    // when the menu opens. Fullscreen can land asynchronously, so a request
-    // the window hasn't confirmed yet is saved as asked.
-    bool fullscreen = (SDL_GetWindowFlags(lr->window) & SDL_WINDOW_FULLSCREEN) != 0;
-    if (menu->fullscreenRequest >= 0) {
-        if (fullscreen == (menu->fullscreenRequest != 0)) {
-            menu->fullscreenRequest = -1;
-        }
-        else {
-            fullscreen = menu->fullscreenRequest != 0;
-        }
-    }
-    INI_SetBoolean(lr->ini, NULL, "menufullscreen", fullscreen);
+    INI_SetBoolean(lr->ini, NULL, "menufullscreen", menu->fullscreenChecked == nk_true);
     INI_SetBoolean(lr->ini, NULL, "menuvsync", menu->vsyncChecked == nk_true);
     INI_SetBoolean(lr->ini, NULL, "menumuted", menu->muteChecked == nk_true);
     INI_SetFloat(lr->ini, NULL, "menumutevolume", menu->preMuteVolume);
@@ -1007,8 +992,12 @@ static void SDL_Libretro_MenuSettingChanged(nk_console* widget, void* user_data)
     SDL_LibretroMenu* menu = (SDL_LibretroMenu*)user_data;
     SDL_Libretro* lr = menu->lr;
     if (SDL_Libretro_MenuSettingDiffers(menu->coreDirBuffer, SDL_Libretro_GetCoreDirectory(lr))) {
-        // The rescan frees the core library the candidates point into.
+        // The rescan frees the core library the candidates and the picker's
+        // buttons point into.
         menu->coreChoicesCount = 0;
+        if (menu->corePickerButton != NULL) {
+            nk_console_free_children(menu->corePickerButton);
+        }
         if (!SDL_Libretro_SetCoreDirectory(lr, menu->coreDirBuffer)) {
             nk_console_show_message(menu->console, "The core directory could not be scanned");
         }
@@ -1595,10 +1584,10 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
         return false;
     }
 
-    // The window settled into or out of fullscreen, so its live state is the
-    // one to save from here on.
-    if (event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || event->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
-        menu->fullscreenRequest = -1;
+    // Follow fullscreen changes made outside the menu.
+    if ((event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || event->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) &&
+            event->window.windowID == SDL_GetWindowID(menu->lr->window)) {
+        menu->fullscreenChecked = (nk_bool)(event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
     }
 
     // Hotkeys. Both edges of a hotkey are consumed so the core never sees an
@@ -1670,40 +1659,17 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
     // other lifecycle events, window, display, render and audio device
     // events, device add/remove, clipboard, drops) stays visible to the
     // application and the frontend.
-    switch (event->type) {
-        case SDL_EVENT_KEY_DOWN:
-        case SDL_EVENT_KEY_UP:
-        case SDL_EVENT_TEXT_EDITING:
-        case SDL_EVENT_TEXT_INPUT:
-        case SDL_EVENT_TEXT_EDITING_CANDIDATES:
-        case SDL_EVENT_MOUSE_MOTION:
-        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        case SDL_EVENT_MOUSE_BUTTON_UP:
-        case SDL_EVENT_MOUSE_WHEEL:
-        case SDL_EVENT_JOYSTICK_AXIS_MOTION:
-        case SDL_EVENT_JOYSTICK_BALL_MOTION:
-        case SDL_EVENT_JOYSTICK_HAT_MOTION:
-        case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
-        case SDL_EVENT_JOYSTICK_BUTTON_UP:
-        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
-        case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
-        case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
-        case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
-            return true;
-        default:
-            break;
-    }
-    // Touch (and its gestures) and pen input, by their event ranges.
-    if (event->type >= SDL_EVENT_FINGER_DOWN && event->type < SDL_EVENT_FINGER_DOWN + 0x100) {
-        return true;
-    }
-    if (event->type >= SDL_EVENT_PEN_PROXIMITY_IN && event->type <= SDL_EVENT_PEN_AXIS) {
-        return true;
-    }
-    return false;
+    // The ranges stop short of each group's device add/remove and other
+    // notifications; the touch range covers its gestures.
+    Uint32 type = event->type;
+    return (type >= SDL_EVENT_KEY_DOWN && type <= SDL_EVENT_TEXT_INPUT) ||
+        type == SDL_EVENT_TEXT_EDITING_CANDIDATES ||
+        (type >= SDL_EVENT_MOUSE_MOTION && type <= SDL_EVENT_MOUSE_WHEEL) ||
+        (type >= SDL_EVENT_JOYSTICK_AXIS_MOTION && type <= SDL_EVENT_JOYSTICK_BUTTON_UP) ||
+        (type >= SDL_EVENT_GAMEPAD_AXIS_MOTION && type <= SDL_EVENT_GAMEPAD_BUTTON_UP) ||
+        (type >= SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN && type <= SDL_EVENT_GAMEPAD_SENSOR_UPDATE) ||
+        (type >= SDL_EVENT_FINGER_DOWN && type < SDL_EVENT_FINGER_DOWN + 0x100) ||
+        (type >= SDL_EVENT_PEN_PROXIMITY_IN && type <= SDL_EVENT_PEN_AXIS);
 }
 
 /**

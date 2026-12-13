@@ -315,14 +315,13 @@ static void SDL_Libretro_MenuStyleChanged(nk_console* widget, void* user_data) {
  * Refresh the Settings widget state from the current context values.
  *
  * Runs at creation and every time the menu opens, so changes made outside
- * the menu (a hotkey volume change, an app fullscreen toggle) show up.
+ * the menu (a hotkey volume change, an app fit mode change) show up.
  */
 static void SDL_Libretro_MenuSyncSettings(SDL_LibretroMenu* menu) {
     SDL_Libretro* lr = menu->lr;
     menu->volumePercent = (int)(SDL_Libretro_GetVolume(lr) * 100.0f + 0.5f);
     menu->fitModeIndex = (int)SDL_Libretro_GetFitMode(lr);
     menu->filterIndex = SDL_Libretro_GetScaleMode(lr) == SDL_SCALEMODE_LINEAR ? 1 : 0;
-    menu->fullscreenChecked = (nk_bool)((SDL_GetWindowFlags(lr->window) & SDL_WINDOW_FULLSCREEN) != 0);
     int vsync = 0;
     SDL_GetRenderVSync(lr->renderer, &vsync);
     menu->vsyncChecked = (nk_bool)(vsync != 0);
