@@ -707,6 +707,9 @@ static size_t SDL_Libretro_GetSaveLoadPath(const SDL_Libretro* lr, const char* e
 /**
  * @internal
  * Load the game's SRAM file, if SRAM auto-save is on and there is one.
+ *
+ * An older save loaded from SDL_Libretro_GetSaveLoadPath()'s fallback is
+ * never written to, so it needs no backup even when it didn't load in full.
  */
 static void SDL_Libretro_AutoLoadSRAM(SDL_Libretro* lr) {
     char path[SDL_LIBRETRO_MAX_PATH];
