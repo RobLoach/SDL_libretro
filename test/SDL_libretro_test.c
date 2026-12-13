@@ -533,10 +533,6 @@ static int SDLCALL test_VolumeSpeed(void *arg) {
     SDL_Libretro_SetSpeed(lr, 2.0f);
     SDL_Libretro_SetSpeed(lr, SDL_sqrtf(-1.0f));
     SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "NaN speed is ignored, got %f", SDL_Libretro_GetSpeed(lr));
-    SDL_Libretro_SetSpeed(lr, SDL_powf(10.0f, 100.0f));
-    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "Infinite speed is ignored, got %f", SDL_Libretro_GetSpeed(lr));
-    SDL_Libretro_SetSpeed(lr, -SDL_powf(10.0f, 100.0f));
-    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "Negative infinite speed is ignored, got %f", SDL_Libretro_GetSpeed(lr));
     SDL_Libretro_SetSpeed(NULL, 2.0f);
 
     SDL_Libretro_Destroy(lr);
@@ -2337,15 +2333,17 @@ static int SDLCALL test_FramePacing(void *arg) {
     ticks = test_RunPacedLoop(lr, 250, 40 * SDL_NS_PER_MS, &minTicks, &maxTicks);
     SDLTest_AssertCheck(ticks >= 599 && ticks <= 601, "60 fps core runs ~600 ticks in 10s of a 25 fps loop, got %d (%d..%d per Update)", ticks, minTicks, maxTicks);
 
-    // A long stall is dropped rather than caught up.
+    // A stall is caught up with a few ticks at most, and a long one, being a pause, with none.
+    ticks = test_RunPacedLoop(lr, 1, 200 * SDL_NS_PER_MS, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks == 4, "A 200ms stall runs 4 ticks, got %d", ticks);
     ticks = test_RunPacedLoop(lr, 1, 10 * SDL_NS_PER_SECOND, &minTicks, &maxTicks);
-    SDLTest_AssertCheck(ticks >= 1 && ticks <= 4, "A 10s stall runs a few ticks at most, got %d", ticks);
+    SDLTest_AssertCheck(ticks == 1, "A 10s stall runs one tick, got %d", ticks);
     ticks = test_RunPacedLoop(lr, 60, loop60NS, &minTicks, &maxTicks) - 60;
     SDLTest_AssertCheck(ticks == 0, "No backlog is left after a stall, got %d extra ticks", ticks);
 
     // Fast-forward is capped per Update too.
     SDL_Libretro_SetSpeed(lr, SDL_LIBRETRO_MAX_SPEED);
-    ticks = test_RunPacedLoop(lr, 1, 10 * SDL_NS_PER_SECOND, &minTicks, &maxTicks);
+    ticks = test_RunPacedLoop(lr, 1, 200 * SDL_NS_PER_MS, &minTicks, &maxTicks);
     SDLTest_AssertCheck(ticks >= (int)SDL_LIBRETRO_MAX_SPEED && ticks <= (int)SDL_LIBRETRO_MAX_SPEED + 4, "A stall at the maximum speed stays bounded, got %d ticks", ticks);
     SDL_Libretro_SetSpeed(lr, 1.0f);
     test_RunPacedLoop(lr, 2, loop60NS, &minTicks, &maxTicks);

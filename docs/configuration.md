@@ -6,7 +6,6 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 | --- | --- |
 | `MAX_USERS` | The number of controller ports (default `4`) |
 | `GET_TICKS_NS()` | The nanosecond clock that paces `SDL_Libretro_Update()` and the frame-time callback, e.g. to substitute a fake clock in tests (default `SDL_GetTicksNS()`) |
-| `MAX_SPEED` | The fastest speed `SDL_Libretro_SetSpeed()` accepts, forward or in rewind (default `100.0f`) |
 | `AUDIO_DEFAULT_LATENCY_MS` | The default audio latency threshold (default `100`) |
 | `AUDIO_DEFAULT_SAMPLE_RATE` | The rate used when a core reports no sample rate (default `48000`) |
 | `AUDIO_DRC_MAX_DELTA` | How hard dynamic rate control may bend the audio pitch (default `0.005`) |

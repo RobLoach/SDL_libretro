@@ -413,20 +413,13 @@ bool SDL_Libretro_Reset(SDL_Libretro* lr) {
 
 /**
  * @internal
- * The longest wall-clock gap between tick batches that's reported to the
- * frame-time callback as elapsed time. A longer gap means the application
- * stopped calling SDL_Libretro_Update() for a while (its menu was open, or the
- * machine slept), which is a pause rather than one long frame.
+ * The longest wall-clock gap between tick batches that's caught up with extra
+ * ticks and reported to the frame-time callback as elapsed time. A longer gap
+ * means the application stopped calling SDL_Libretro_Update() for a while (its
+ * menu was open, or the machine slept), which is a pause rather than one long
+ * frame.
  */
 #define SDL_LIBRETRO_FRAME_TIME_MAX_GAP_NS (250 * SDL_NS_PER_MS)
-
-/**
- * @internal
- * How many core frames beyond the speed's own share one SDL_Libretro_Update()
- * may run to catch up. At 1x this lets a 60 fps core keep full speed in a loop
- * as slow as 15 fps, while a long stall still costs only a handful of frames.
- */
-#define SDL_LIBRETRO_MAX_CATCHUP_TICKS 3
 
 /**
  * Work out the delta handed to the frame-time callback for each of the `ticks` ticks about to run, and stamp the time.
@@ -576,8 +569,8 @@ void SDL_Libretro_Update(SDL_Libretro* lr) {
 
     // Wall-clock delta since the previous RunFrame.
     Uint64 nowNS = SDL_LIBRETRO_GET_TICKS_NS();
-    if (lr->core.lastTickNS == 0) {
-        // First call: seed the clock and run exactly one tick.
+    if (lr->core.lastTickNS == 0 || nowNS - lr->core.lastTickNS > SDL_LIBRETRO_FRAME_TIME_MAX_GAP_NS) {
+        // First call, or the first after a pause: seed the clock and run exactly one tick.
         lr->core.lastTickNS = nowNS;
         lr->core.speedAccumulator = 0.0;
         SDL_Libretro_Tick(lr, SDL_Libretro_FrameTimeDelta(lr, true, 1));
@@ -593,33 +586,20 @@ void SDL_Libretro_Update(SDL_Libretro* lr) {
 
     lr->core.speedAccumulator += frameTime * (double)lr->core.speed;
 
-    // At normal speed, when the loop is already paced close to the core's frame rate (e.g. a vsync'd 60 Hz display with a ~60 fps core), run exactly one tick per call. This avoids the beat-frequency judder of occasionally emitting 0 or 2 ticks. Gating on the *measured* cadence keeps the core bounded when vsync is off / FPS uncapped.
+    // At normal speed, when the loop is already paced close to the core's frame rate (e.g. a vsync'd 60 Hz display with a ~60 fps core), run one tick per call rather than the occasional 0 or 2 of beat-frequency judder. Drift that audio dynamic rate control can absorb is forgiven, so a 59.94 fps core locks to a 60 Hz loop, and a tick may run up to half a frame early, leaving the accumulator negative. A core further off (57.5 fps, say) keeps building drift until the accumulator skips or doubles a tick, which holds it at its own rate. Gating on the *measured* cadence keeps the core bounded when vsync is off / FPS uncapped.
     double cadence = (framePeriod > 0.0) ? (frameTime / framePeriod) : 0.0;
     if (lr->core.speed == 1.0f && cadence > 0.9 && cadence < 1.1) {
-        // The time left over after that one tick is the drift between the loop and the core. Forgive only as much per call as audio dynamic rate control can absorb; the rest stays in the accumulator.
-        double drift = lr->core.speedAccumulator - framePeriod;
         double absorbed = framePeriod * SDL_LIBRETRO_AUDIO_DRC_MAX_DELTA;
-        if (drift > absorbed) {
-            drift -= absorbed;
-        }
-        else if (drift < -absorbed) {
-            drift += absorbed;
-        }
-        else {
-            drift = 0.0;
-        }
-
-        // A 59.94 or 60.1 fps core on a 60 Hz loop never builds any drift. A core further off (57.5 fps, say) does, and once it reaches half a frame the accumulator below skips or doubles a tick to keep the core at its own rate.
-        if (drift > -0.5 * framePeriod && drift < 0.5 * framePeriod) {
-            lr->core.speedAccumulator = drift;
+        lr->core.speedAccumulator -= SDL_clamp(lr->core.speedAccumulator - framePeriod, -absorbed, absorbed);
+        if (lr->core.speedAccumulator > 0.5 * framePeriod && lr->core.speedAccumulator < framePeriod) {
+            lr->core.speedAccumulator -= framePeriod;
             SDL_Libretro_Tick(lr, SDL_Libretro_FrameTimeDelta(lr, false, 1));
             return;
         }
-        lr->core.speedAccumulator = drift + framePeriod;
     }
 
-    // Cap iterations to avoid a spiral of death on slow hardware, leaving room for a slow application loop to keep the core at full speed.
-    int maxTicks = (int)SDL_ceilf(lr->core.speed) + SDL_LIBRETRO_MAX_CATCHUP_TICKS;
+    // Cap iterations to avoid a spiral of death on slow hardware. The 3 spare ticks let an application loop as slow as a quarter of the core's rate keep it at full speed.
+    int maxTicks = (int)SDL_ceilf(lr->core.speed) + 3;
     if (maxTicks < 1) maxTicks = 1;
 
     // Clamp the accumulator so a frame-time spike (game load, window drag, menu pause) can't leave a backlog that runs the core fast afterwards.
@@ -1127,8 +1107,7 @@ float SDL_Libretro_GetVolume(const SDL_Libretro* lr) {
  * rewinds at that rate (-1.0f is real time) when rewind is enabled with
  * SDL_Libretro_SetRewindEnabled() and the game's state can be captured;
  * otherwise it is clamped to 0.0f (paused).
- * The magnitude is clamped to SDL_LIBRETRO_MAX_SPEED (100 by default), and a
- * non-finite value (NaN or infinity) is ignored.
+ * The magnitude is clamped to 100, and NaN is ignored.
  * Audio is pitched to match. The speed resets to 1.0f whenever a core is
  * loaded. While the core inhibits toggling through
  * RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, the call is ignored when the
@@ -1143,12 +1122,13 @@ float SDL_Libretro_GetVolume(const SDL_Libretro* lr) {
  * @see SDL_Libretro_Update()
  */
 void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
-    if (!lr || SDL_isnanf(speed) || SDL_isinff(speed)) return;
+    if (!lr) return;
 
     // inhibit_toggle gives the core exclusive control over fast-forward: its own stays as it is, and the user can't start one.
     if (lr->core.fastforwardOverride.inhibit_toggle && (lr->core.fastforwardOverrideActive || speed > 1.0f)) return;
 
     // Bound how many core frames a single SDL_Libretro_Update() can be asked to run.
+    if (SDL_isnanf(speed)) return;
     speed = SDL_clamp(speed, -SDL_LIBRETRO_MAX_SPEED, SDL_LIBRETRO_MAX_SPEED);
 
     if (speed < 0.0f && lr->rewindEnabled && lr->rewindReference) {
