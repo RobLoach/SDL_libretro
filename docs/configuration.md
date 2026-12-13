@@ -27,6 +27,27 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 
 Define `NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG` to Load Game with the menu's own file browser instead of the OS file dialog. Gamepads, and systems where the OS dialog can't open, use the file browser either way.
 
+## Config File
+
+`SDL_Libretro_InitConfig()` (or `SDL_Libretro_InitConfigFile()`) loads the saved settings and keeps them saved. The core and the menu each read their saved settings from the config once, when they are set up, so the order of the calls matters:
+
+```c
+SDL_Libretro* lr = SDL_Libretro_Create();
+SDL_Libretro_SetRewindEnabled(lr, true, 0, 0);        // 1. Your defaults, which the saved settings override
+SDL_Libretro_InitConfig(lr, NULL, NULL);              // 2. The config, before the core and the menu
+SDL_Libretro_SetRenderer(lr, renderer);               // 3. The renderer, before the menu
+SDL_LibretroMenu* menu = SDL_Libretro_CreateMenu(lr); // 4. The menu, when enabled
+SDL_Libretro_LoadCore(lr, "core.so");                 // 5. The core and the game
+SDL_Libretro_LoadGame(lr, "game.rom");
+```
+
+- A setting changed after `SDL_Libretro_InitConfig()` replaces the saved one, so set defaults before it.
+- Load the config before the core, so the saved core options apply as the core loads rather than its defaults.
+- A menu created before `SDL_Libretro_InitConfig()` doesn't get its saved theme, UI scale and hotkeys, and saves its defaults over them when a menu setting changes.
+- `SDL_Libretro_CreateMenu()` fails until `SDL_Libretro_SetRenderer()` has been called.
+
+The core and game can also be loaded before the menu is created, as long as the config comes first.
+
 ## Archive Loading
 
 To load games out of archives, link PhysFS by enabling the `SDL_LIBRETRO_PHYSFS` CMake option, and then let SDL_libretro know it's available with `SDL_LIBRETRO_ENABLE_PHYSFS`.

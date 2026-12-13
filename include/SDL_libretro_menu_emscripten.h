@@ -107,20 +107,54 @@ static nk_console* SDL_Libretro_MenuAddSettingDir(nk_console* parent, const char
 
 /**
  * @internal
+ * The menu waiting on the browser file picker, and the token of its pick.
+ *
+ * The picker finishes asynchronously, so its JS holds the token rather than
+ * the menu pointer: a pick only lands while its token is still the current
+ * one, and SDL_Libretro_MenuWebCancelPick() drops the menu when it is destroyed.
+ */
+static SDL_LibretroMenu* SDL_Libretro_MenuWebPickMenu = NULL;
+static unsigned int SDL_Libretro_MenuWebPickToken = 0;
+
+/**
+ * @internal
+ * Forget the pick @p menu is waiting on, so a picker that finishes later
+ * doesn't reach it. Called when the menu is destroyed.
+ */
+static void SDL_Libretro_MenuWebCancelPick(SDL_LibretroMenu* menu) {
+    if (SDL_Libretro_MenuWebPickMenu == menu) {
+        SDL_Libretro_MenuWebPickMenu = NULL;
+    }
+}
+
+/**
+ * @internal
+ * @returns the menu waiting on the pick with @p token, or NULL when the pick
+ *          was replaced by a newer one or its menu was destroyed.
+ */
+static SDL_LibretroMenu* SDL_Libretro_MenuWebPickTarget(unsigned int token) {
+    return token == SDL_Libretro_MenuWebPickToken ? SDL_Libretro_MenuWebPickMenu : NULL;
+}
+
+/**
+ * @internal
  * Opens a browser file picker; the chosen files are written into a fresh
  * /picked/<n>/ directory in the virtual file system, and one of them is
- * handed back through SDL_Libretro_MenuLoadGameFromJS().
+ * handed back through SDL_Libretro_MenuLoadGameFromJS(). A file that can't be
+ * read or written is reported through SDL_Libretro_MenuPickFailedFromJS().
  *
  * Several files can be picked for content that spans them (.cue + .bin,
  * .m3u + discs, .gdi + tracks). The one loaded is the first playlist or
  * descriptor the cores take, else the first file they take, else the first.
  *
+ * @param token identifies the pick to the two callbacks, in place of the
+ *              menu, which may be destroyed before the picker finishes.
  * @param filter the ";"-separated extensions the cores take (".gb;.GB"),
  *               used for the picker's accept attribute; empty for any file.
  *
  * Requires ccall and FS in -sEXPORTED_RUNTIME_METHODS.
  */
-EM_JS(void, SDL_Libretro_MenuOpenWebFilePicker, (SDL_LibretroMenu * menu, const char* filter), {
+EM_JS(void, SDL_Libretro_MenuOpenWebFilePicker, (unsigned int token, const char* filter), {
     var exts = [];
     UTF8ToString(filter).split(';').forEach(function(ext) {
         ext = ext.toLowerCase();
@@ -156,6 +190,12 @@ EM_JS(void, SDL_Libretro_MenuOpenWebFilePicker, (SDL_LibretroMenu * menu, const 
             } catch (err) {
             }
         };
+        // Log the failure, drop the files written so far, and tell the user.
+        var fail = function(message, err) {
+            console.error('SDL_libretro: ' + message + ':', err);
+            removeDir();
+            Module.ccall('SDL_Libretro_MenuPickFailedFromJS', null, ['number', 'string'], [token, message]);
+        };
 
         // Write one file at a time, so only one is held in JS memory at once.
         var index = 0;
@@ -168,7 +208,10 @@ EM_JS(void, SDL_Libretro_MenuOpenWebFilePicker, (SDL_LibretroMenu * menu, const 
                     }
                 });
                 if (chosen === null) chosen = files.find(function(file) { return supported(file.name); }) || files[0];
-                Module.ccall('SDL_Libretro_MenuLoadGameFromJS', null, ['number', 'string'], [menu, dir + '/' + chosen.name]);
+                // The menu went away, or a newer pick replaced this one.
+                if (!Module.ccall('SDL_Libretro_MenuLoadGameFromJS', 'boolean', ['number', 'string'], [token, dir + '/' + chosen.name])) {
+                    removeDir();
+                }
                 return;
             }
             var file = files[index++];
@@ -176,14 +219,12 @@ EM_JS(void, SDL_Libretro_MenuOpenWebFilePicker, (SDL_LibretroMenu * menu, const 
                 try {
                     FS.writeFile(dir + '/' + file.name, new Uint8Array(buffer));
                 } catch (err) {
-                    console.error('SDL_libretro: failed to write picked file to FS:', err);
-                    removeDir();
+                    fail('Failed to store ' + file.name, err);
                     return;
                 }
                 writeNext();
             }, function(err) {
-                console.error('SDL_libretro: failed to read picked file:', err);
-                removeDir();
+                fail('Failed to read ' + file.name, err);
             });
         };
         try {
@@ -193,7 +234,7 @@ EM_JS(void, SDL_Libretro_MenuOpenWebFilePicker, (SDL_LibretroMenu * menu, const 
             }
             FS.mkdir(dir);
         } catch (err) {
-            console.error('SDL_libretro: failed to create ' + dir + ':', err);
+            fail('Failed to store the picked files', err);
             return;
         }
         writeNext();
@@ -205,10 +246,14 @@ EM_JS(void, SDL_Libretro_MenuOpenWebFilePicker, (SDL_LibretroMenu * menu, const 
  * @internal
  * Called from SDL_Libretro_MenuOpenWebFilePicker()'s JS once the picked files
  * land in the virtual file system.
+ *
+ * @returns false when the pick is stale, see SDL_Libretro_MenuWebPickTarget(),
+ *          so the caller frees the files it wrote.
  */
-EMSCRIPTEN_KEEPALIVE void SDL_Libretro_MenuLoadGameFromJS(SDL_LibretroMenu* menu, const char* path) {
+EMSCRIPTEN_KEEPALIVE bool SDL_Libretro_MenuLoadGameFromJS(unsigned int token, const char* path) {
+    SDL_LibretroMenu* menu = SDL_Libretro_MenuWebPickTarget(token);
     if (menu == NULL || path == NULL) {
-        return;
+        return false;
     }
     SDL_strlcpy(menu->loadGamePath, path, sizeof(menu->loadGamePath));
     SDL_Libretro_MenuLoadPendingGame(menu);
@@ -216,6 +261,27 @@ EMSCRIPTEN_KEEPALIVE void SDL_Libretro_MenuLoadGameFromJS(SDL_LibretroMenu* menu
     // A load already freed the earlier picks. Otherwise this pick waits on
     // the core picker, or no core takes it, so drop the picks left unused.
     SDL_Libretro_MenuWebPruneFiles(menu->webGamePath, menu->pendingGamePath);
+    return true;
+}
+
+/**
+ * @internal
+ * Called from SDL_Libretro_MenuOpenWebFilePicker()'s JS when a picked file
+ * can't be read or written into the virtual file system. Shows the message
+ * in the menu when it's open, otherwise on screen over the game.
+ */
+EMSCRIPTEN_KEEPALIVE void SDL_Libretro_MenuPickFailedFromJS(unsigned int token, const char* message) {
+    SDL_LibretroMenu* menu = SDL_Libretro_MenuWebPickTarget(token);
+    if (menu == NULL || message == NULL) {
+        return;
+    }
+    SDL_Log("%s", message);
+    if (SDL_Libretro_IsMenuOpen(menu)) {
+        nk_console_show_message(menu->console, message);
+    }
+    else {
+        SDL_Libretro_SetMessage(menu->lr, message, 3.0);
+    }
 }
 
 /**
@@ -225,7 +291,9 @@ static void SDL_Libretro_MenuWebLoadGameClicked(SDL_LibretroMenu* menu, void* us
     (void)userdata;
     char* filter = SDL_Libretro_MenuBuildLoadGameFilter(menu);
     // The picker reads the filter before returning, so it can go right away.
-    SDL_Libretro_MenuOpenWebFilePicker(menu, filter != NULL ? filter : "");
+    // A new pick replaces any the menu is still waiting on.
+    SDL_Libretro_MenuWebPickMenu = menu;
+    SDL_Libretro_MenuOpenWebFilePicker(++SDL_Libretro_MenuWebPickToken, filter != NULL ? filter : "");
     SDL_free(filter);
 }
 /**
