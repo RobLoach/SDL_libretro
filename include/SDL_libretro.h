@@ -954,6 +954,8 @@ struct SDL_Libretro {
     unsigned char* rewindReference;
     unsigned char* rewindScratch;
     unsigned char* rewindEncodeScratch; /* reusable worst-case-sized buffer for one-pass delta encoding */
+    unsigned char* rewindSpare; /* one buffer kept from the last budget eviction, reused by the next capture */
+    size_t rewindSpareCapacity;
     SDL_LibretroRewindDelta* rewindEntries;
     size_t rewindSlotSize;
     size_t rewindBytes; /* live encoded delta bytes currently stored */
@@ -966,6 +968,7 @@ struct SDL_Libretro {
     bool rewindEnabled; /**< When enabled, will capture serialized frames to allow rewinding. */
     bool rewindHasReference;
     bool rewindActive; /**< true only during a backward step's re-run (mutes audio, neutralizes input) */
+    bool rewindAllocFailed; /**< The buffers could not be allocated; not retried until the rewind settings change or the game is unloaded. */
 
     // Input
     SDL_Gamepad* gamepads[SDL_LIBRETRO_MAX_USERS];
@@ -1020,7 +1023,6 @@ static bool SDL_Libretro_InitAudio(SDL_Libretro* lr);
 static void SDL_Libretro_CloseAudio(SDL_Libretro* lr);
 static void SDL_Libretro_InputPoll(void);
 static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned index, unsigned id);
-static bool SDL_Libretro_RewindStep(SDL_Libretro* lr);
 static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durationSec, unsigned priority, enum retro_message_type type, int8_t progress);
 static void SDL_Libretro_OsdExpire(SDL_Libretro* lr);
 static void SDL_Libretro_FreeMessages(SDL_Libretro* lr);

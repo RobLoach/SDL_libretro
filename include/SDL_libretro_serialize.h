@@ -218,8 +218,9 @@ bool SDL_Libretro_SaveState(SDL_Libretro* lr, const char* file) {
 /**
  * Load a libretro state from the given SDL_IOStream.
  *
- * Reads the whole stream and hands it to the core. A successful load clears the
- * rewind history, since it can't be rewound across.
+ * Reads the whole stream and hands it to the core. Handing it over clears the
+ * rewind history, since it can't be rewound across. That includes a state the
+ * core rejects, as the core may have applied part of it.
  *
  * @param lr the libretro context.
  * @param src the source stream.
@@ -247,15 +248,15 @@ bool SDL_Libretro_LoadState_IO(SDL_Libretro* lr, SDL_IOStream* src, bool closeio
     if (size == 0) {
         SDL_SetError("[SDL_Libretro] Save state is empty");
     }
-    else if (!lr->core.symbols.retro_unserialize(data, size)) {
-        SDL_SetError("[SDL_Libretro] Core rejected save state");
-    }
     else {
-        ok = true;
+        ok = lr->core.symbols.retro_unserialize(data, size);
+        if (!ok) {
+            SDL_SetError("[SDL_Libretro] Core rejected save state");
+        }
+        // A load is a timeline discontinuity: drop rewind history so a subsequent rewind can't walk back across it into the pre-load timeline. A rejected state may have been partly applied, so it counts too.
+        if (lr->rewindEnabled) SDL_Libretro_ClearRewind(lr);
     }
     SDL_free(data);
-    // A load is a timeline discontinuity: drop rewind history so a subsequent rewind can't walk back across it into the pre-load timeline.
-    if (ok && lr->rewindEnabled) SDL_Libretro_ClearRewind(lr);
     return ok;
 }
 
