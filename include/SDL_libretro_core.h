@@ -1122,6 +1122,7 @@ void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
     // inhibit_toggle gives the core exclusive control over fast-forward: its own stays as it is, and the user can't start one.
     if (lr->core.fastforwardOverride.inhibit_toggle && (lr->core.fastforwardOverrideActive || speed > 1.0f)) return;
 
+    bool wasStopped = lr->core.speed <= 0.0f;
     if (speed < 0.0f && lr->rewindEnabled && lr->rewindReference) {
         lr->core.speed = speed;
         if (lr->core.audioStream) {
@@ -1141,6 +1142,9 @@ void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
         lr->core.drcAdjustment = 1.0f;
         lr->core.drcDriftAvg = 0.0;
         SDL_Libretro_SetAudioRatio(lr, lr->core.speed * lr->core.drcAdjustment);
+
+        // The queue drained while paused or rewinding, so resume with headroom.
+        if (wasStopped) SDL_Libretro_PrefillAudio(lr);
     }
 }
 
