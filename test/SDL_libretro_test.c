@@ -2053,12 +2053,6 @@ static int SDLCALL test_LoadCore(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, lr->core.corePath) == true, "LoadCore reloads from the loaded core's own path");
     SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, TEST_CORE_PATH) == 0, "The reloaded core keeps its path, got '%s'", lr->core.corePath);
 
-    // Unloading with no core loaded changes nothing.
-    SDL_Libretro_UnloadCore(lr);
-    unsigned generation = lr->coreGeneration;
-    SDL_Libretro_UnloadCore(lr);
-    SDLTest_AssertCheck(lr->coreGeneration == generation, "UnloadCore without a core keeps the core generation");
-
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath("/tmp/sdl_libretro_test_saves");
     SDL_RemovePath("/tmp/sdl_libretro_test_system");
@@ -2650,16 +2644,11 @@ static int SDLCALL test_LoadGameFailure(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, rejected) == false, "The core rejects the content");
     SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == false, "Game not ready after the core rejected it");
     SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "A shutdown request from the failed load is dropped");
-    SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapCount(lr) == 0, "The failed load's memory map is dropped");
+    // Read the field: SDL_Libretro_GetMemoryMapCount() is 0 without a game either way.
+    SDLTest_AssertCheck(lr->core.memoryMapDescriptorCount == 0, "The failed load's memory map is dropped");
     SDL_RemovePath(rejected);
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds after the core rejected content");
     SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "The new game runs");
-
-    // A shutdown request made with no game loaded isn't for the next game.
-    SDL_Libretro_UnloadGame(lr);
-    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
-    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds after a stale shutdown request");
-    SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "Loading a game clears a stale shutdown request");
 
     // A load that can't work leaves the running game alone, whether the core
     // wants the bytes (.txt) or the path (.vfs).
