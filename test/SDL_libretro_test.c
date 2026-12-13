@@ -50,63 +50,37 @@ static bool test_FailSerialize(void* data, size_t size) {
  * here rather than at fixed paths, so runs neither collide nor touch anything
  * of the user's. Created and removed by main(). */
 static char test_scratchDir[SDL_LIBRETRO_MAX_PATH];
-static char test_scratchPaths[32][SDL_LIBRETRO_MAX_PATH];
 
-/* Creates a uniquely named scratch directory beside the test executable. */
-static bool test_CreateScratchDir(void) {
-    const char* base = SDL_GetBasePath();
-    Uint64 seed = SDL_GetPerformanceCounter() ^ ((Uint64)SDL_GetCurrentThreadID() << 32) ^ (Uint64)(uintptr_t)&seed;
-    for (int attempt = 0; attempt < 16; attempt++, seed = seed * 6364136223846793005ULL + 1442695040888963407ULL) {
-        SDL_snprintf(test_scratchDir, sizeof(test_scratchDir), "%ssdl_libretro_test_%016" SDL_PRIx64, base ? base : "", seed);
-        if (!SDL_GetPathInfo(test_scratchDir, NULL)) {
-            return SDL_CreateDirectory(test_scratchDir);
-        }
-    }
-    return SDL_SetError("No unused scratch directory name found");
+static const char* test_FormatPath(char* path, const char* name) {
+    SDL_snprintf(path, SDL_LIBRETRO_MAX_PATH, "%s/%s", test_scratchDir, name);
+    return path;
 }
 
-/* Returns "<scratch dir>/<name>". The same name always gives the same pointer,
- * which stays valid for the whole run. */
-static const char* test_Path(const char* name) {
-    char path[SDL_LIBRETRO_MAX_PATH];
-    SDL_snprintf(path, sizeof(path), "%s/%s", test_scratchDir, name);
-    for (size_t i = 0; i < SDL_arraysize(test_scratchPaths); i++) {
-        if (test_scratchPaths[i][0] == '\0') {
-            SDL_strlcpy(test_scratchPaths[i], path, sizeof(test_scratchPaths[i]));
-        }
-        if (SDL_strcmp(test_scratchPaths[i], path) == 0) {
-            return test_scratchPaths[i];
-        }
-    }
-    SDLTest_AssertCheck(false, "test_scratchPaths is too small for '%s'", name);
-    return test_scratchDir;
-}
+/* Gives "<scratch dir>/<name>", valid until the enclosing block ends. */
+#define test_Path(name) test_FormatPath((char[SDL_LIBRETRO_MAX_PATH]){0}, name)
 
-/* Creates a hidden window and its renderer, cleaning up when either fails. */
+/* Creates a hidden window and its renderer. */
 static bool test_CreateWindowAndRenderer(SDL_Window** window, SDL_Renderer** renderer) {
     *window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
     *renderer = *window ? SDL_CreateRenderer(*window, NULL) : NULL;
     if (*renderer == NULL) {
-        SDLTest_Log("No window and renderer available: %s", SDL_GetError());
-        SDL_DestroyWindow(*window);
-        *window = NULL;
-        return false;
+        SDLTest_LogError("No window and renderer available: %s", SDL_GetError());
     }
-    return true;
+    return *renderer != NULL;
 }
 
 /* Starts SDL's video on the offscreen driver (an SDL_VIDEO_DRIVER env var still
  * wins) and, unless window is NULL, creates a window and renderer. On failure
- * SDL is shut down again and the caller should return TEST_SKIPPED. */
+ * SDL is shut down again and the caller should return TEST_ABORTED, which
+ * fails the test. */
 static bool test_InitVideo(SDL_Window** window, SDL_Renderer** renderer) {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        SDLTest_Log("No video driver available, skipping: %s", SDL_GetError());
+        SDLTest_LogError("No video driver available: %s", SDL_GetError());
         SDL_Quit();
         return false;
     }
     if (window != NULL && !test_CreateWindowAndRenderer(window, renderer)) {
-        SDLTest_Log("Skipping the test");
         SDL_Quit();
         return false;
     }
@@ -1661,7 +1635,7 @@ static int SDLCALL test_RewindBuffer(void *arg) {
    doesn't discard a snapshot count or interval the app already set. */
 static int SDLCALL test_RewindConfig(void *arg) {
     (void)arg;
-    const char* cfg = "rewind_test.cfg";
+    const char* cfg = test_Path("rewind_test.cfg");
     SDL_RemovePath(cfg);
 
     // Enabled with custom settings.
@@ -1837,7 +1811,7 @@ static int SDLCALL test_LateOptionConfig(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    const char* cfg = "late_option_test.cfg";
+    const char* cfg = test_Path("late_option_test.cfg");
     const char* text = "[test_core]\ntest_option_a=off\ntest_option_late=late_b\ntest_option_bad=nope\n";
     SDL_RemovePath(cfg);
     SDLTest_AssertCheck(SDL_SaveFile(cfg, text, SDL_strlen(text)), "Write the config file");
@@ -1880,7 +1854,7 @@ static int SDLCALL test_LateOptionConfig(void *arg) {
    replaced with defaults when the context is destroyed. */
 static int SDLCALL test_ConfigUnparseable(void *arg) {
     (void)arg;
-    const char* cfg = "unparseable_test.cfg";
+    const char* cfg = test_Path("unparseable_test.cfg");
     const char* text = "volume = 0.5\n[gamepad1\nB = a\n";
     SDL_RemovePath(cfg);
     SDLTest_AssertCheck(SDL_SaveFile(cfg, text, SDL_strlen(text)), "Write a config with an unclosed section");
@@ -1910,7 +1884,7 @@ static int SDLCALL test_ConfigUnparseable(void *arg) {
    destroyed, and a game unloading saves it too. */
 static int SDLCALL test_SaveConfig(void *arg) {
     (void)arg;
-    const char* cfg = "save_config_test.cfg";
+    const char* cfg = test_Path("save_config_test.cfg");
     SDL_RemovePath(cfg);
 
     SDLTest_AssertCheck(SDL_Libretro_SaveConfig(NULL) == false, "SaveConfig(NULL) fails");
@@ -1958,7 +1932,7 @@ static int SDLCALL test_InitConfig(void *arg) {
 
 #ifdef SDL_PLATFORM_LINUX
     char scratch[1024], expected[1024];
-    SDL_snprintf(scratch, sizeof(scratch), "%sinit_config_test", SDL_GetBasePath());
+    SDL_snprintf(scratch, sizeof(scratch), "%s/init_config_test", test_scratchDir);
     SDL_Libretro_RemoveTree(scratch);
     SDL_Environment* env = SDL_GetEnvironment();
     const char* oldValue = SDL_GetEnvironmentVariable(env, "XDG_DATA_HOME");
@@ -2146,7 +2120,7 @@ static int SDLCALL test_LoadGame(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2165,20 +2139,20 @@ static int SDLCALL test_LoadGame(void *arg) {
     SDL_Libretro_Update(lr);
     SDL_Libretro_Update(lr);
 
-    SDLTest_AssertCheck(SDL_Libretro_SaveState(lr, "test_state.state") == true, "SaveState succeeds");
-    SDLTest_AssertCheck(SDL_Libretro_LoadState(lr, "test_state.state") == true, "LoadState succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_SaveState(lr, test_Path("test_state.state")) == true, "SaveState succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_LoadState(lr, test_Path("test_state.state")) == true, "LoadState succeeds");
     SDLTest_AssertCheck(SDL_GetPathInfo("test_state.state.tmp", NULL) == false, "SaveState leaves no temp file");
 
     // A failed save leaves the previous one intact.
     bool (*serialize)(void*, size_t) = lr->core.symbols.retro_serialize;
     lr->core.symbols.retro_serialize = test_FailSerialize;
-    SDLTest_AssertCheck(SDL_Libretro_SaveState(lr, "test_state.state") == false, "SaveState fails when the core can't serialize");
+    SDLTest_AssertCheck(SDL_Libretro_SaveState(lr, test_Path("test_state.state")) == false, "SaveState fails when the core can't serialize");
     lr->core.symbols.retro_serialize = serialize;
     SDL_PathInfo stateInfo;
-    SDLTest_AssertCheck(SDL_GetPathInfo("test_state.state", &stateInfo) && stateInfo.size == 128, "Failed save keeps the previous state");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("test_state.state"), &stateInfo) && stateInfo.size == 128, "Failed save keeps the previous state");
     SDLTest_AssertCheck(SDL_GetPathInfo("test_state.state.tmp", NULL) == false, "Failed save removes its temp file");
-    SDLTest_AssertCheck(SDL_Libretro_LoadState(lr, "test_state.state") == true, "Previous state still loads");
-    SDL_RemovePath("test_state.state");
+    SDLTest_AssertCheck(SDL_Libretro_LoadState(lr, test_Path("test_state.state")) == true, "Previous state still loads");
+    SDL_RemovePath(test_Path("test_state.state"));
 
     // Texture scale mode applies to the live texture and reads back.
     SDLTest_AssertCheck(SDL_Libretro_SetScaleMode(NULL, SDL_SCALEMODE_LINEAR) == false, "SetScaleMode(NULL) fails");
@@ -2243,7 +2217,7 @@ static int SDLCALL test_FrameTime(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2401,7 +2375,7 @@ static int SDLCALL test_GameInfoExt(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2444,7 +2418,7 @@ static int SDLCALL test_LoadGameNoContent(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2479,7 +2453,7 @@ static int SDLCALL test_LoadGameSpecial(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2642,7 +2616,7 @@ static int SDLCALL test_LoadGameFailure(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2690,7 +2664,7 @@ static int SDLCALL test_LoadGameIO(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2743,7 +2717,7 @@ static int SDLCALL test_LoadGameIOFullpath(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2822,7 +2796,7 @@ static int SDLCALL test_PhysFSLoadGameZip(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2915,7 +2889,7 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3049,7 +3023,7 @@ static int SDLCALL test_PhysFSBlockExtract(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3090,7 +3064,7 @@ static int SDLCALL test_PhysFSNonZip(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3137,7 +3111,7 @@ static int SDLCALL test_PhysFSLoadGameIO(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3228,7 +3202,7 @@ static int SDLCALL test_PhysFSPickPriority(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3297,7 +3271,7 @@ static int SDLCALL test_PhysFSNestedDir(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3356,7 +3330,7 @@ static int SDLCALL test_PhysFSLoadSecondZip(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3425,7 +3399,7 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3650,7 +3624,7 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
     return TEST_COMPLETED;
 #else
     char saveDir[1024], srmPath[1024];
-    SDL_snprintf(saveDir, sizeof(saveDir), "%ssram_autosave_test", SDL_GetBasePath());
+    SDL_snprintf(saveDir, sizeof(saveDir), "%s/sram_autosave_test", test_scratchDir);
     SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", saveDir);
     SDL_RemovePath(srmPath);
 
@@ -3754,7 +3728,7 @@ static int SDLCALL test_Memory(void *arg) {
 
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3784,19 +3758,19 @@ static int SDLCALL test_Memory(void *arg) {
 
     // Save/Load round-trip: persist pattern, scribble over it, restore.
     SDL_Libretro_SetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, pattern, 64);
-    SDLTest_AssertCheck(SDL_Libretro_SaveMemory(lr, RETRO_MEMORY_SAVE_RAM, "test_mem.srm") == true, "SaveMemory(SAVE_RAM) true");
+    SDLTest_AssertCheck(SDL_Libretro_SaveMemory(lr, RETRO_MEMORY_SAVE_RAM, test_Path("test_mem.srm")) == true, "SaveMemory(SAVE_RAM) true");
     SDL_memset(mem, 0, 64);
-    SDLTest_AssertCheck(SDL_Libretro_LoadMemory(lr, RETRO_MEMORY_SAVE_RAM, "test_mem.srm") == true, "LoadMemory(SAVE_RAM) true");
+    SDLTest_AssertCheck(SDL_Libretro_LoadMemory(lr, RETRO_MEMORY_SAVE_RAM, test_Path("test_mem.srm")) == true, "LoadMemory(SAVE_RAM) true");
     SDLTest_AssertCheck(SDL_memcmp(mem, pattern, 64) == 0, "LoadMemory restores saved bytes");
 
     // Unavailable type: save is a no-op success, load fails.
     SDLTest_AssertCheck(SDL_Libretro_SaveMemory(lr, RETRO_MEMORY_VIDEO_RAM, "test_vram.srm") == true, "SaveMemory(VIDEO_RAM) true (nothing to save)");
-    SDLTest_AssertCheck(SDL_Libretro_LoadMemory(lr, RETRO_MEMORY_VIDEO_RAM, "test_mem.srm") == false, "LoadMemory(VIDEO_RAM) false");
+    SDLTest_AssertCheck(SDL_Libretro_LoadMemory(lr, RETRO_MEMORY_VIDEO_RAM, test_Path("test_mem.srm")) == false, "LoadMemory(VIDEO_RAM) false");
 
     // SRAM wrappers route to the same path.
-    SDLTest_AssertCheck(SDL_Libretro_SaveSRAM(lr, "test_sram.srm") == true, "SaveSRAM true");
+    SDLTest_AssertCheck(SDL_Libretro_SaveSRAM(lr, test_Path("test_sram.srm")) == true, "SaveSRAM true");
     SDL_memset(mem, 0, 64);
-    SDLTest_AssertCheck(SDL_Libretro_LoadSRAM(lr, "test_sram.srm") == true, "LoadSRAM true");
+    SDLTest_AssertCheck(SDL_Libretro_LoadSRAM(lr, test_Path("test_sram.srm")) == true, "LoadSRAM true");
     SDLTest_AssertCheck(SDL_memcmp(mem, pattern, 64) == 0, "LoadSRAM restores saved bytes");
 
     // Stream round-trips through the _IO variants.
@@ -3876,8 +3850,8 @@ static int SDLCALL test_Memory(void *arg) {
     SDL_DestroyWindow(window);
     SDL_Quit();
 
-    SDL_RemovePath("test_mem.srm");
-    SDL_RemovePath("test_sram.srm");
+    SDL_RemovePath(test_Path("test_mem.srm"));
+    SDL_RemovePath(test_Path("test_sram.srm"));
     return TEST_COMPLETED;
 #endif
 }
@@ -3955,11 +3929,11 @@ static int SDLCALL test_SavePath(void *arg) {
 
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
-    SDL_Libretro_SetSaveDirectory(lr, "test_saves");
+    SDL_Libretro_SetSaveDirectory(lr, test_Path("test_saves"));
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
     SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
 
@@ -3971,7 +3945,7 @@ static int SDLCALL test_SavePath(void *arg) {
     SDL_ClearError();
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", small, sizeof(small)) == 0 && small[0] == '\0', "GetSavePath fails when truncated");
     SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "GetSavePath truncation sets an error");
-    SDL_RemovePath("test_saves"); // created by SetSaveDirectory above
+    SDL_RemovePath(test_Path("test_saves")); // created by SetSaveDirectory above
 
     // LoadGame again should unload the existing game and reload cleanly.
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame again succeeds (reloads over existing game)");
@@ -4038,7 +4012,7 @@ static int SDLCALL test_LoadGameNoRenderer(void *arg) {
     // The window and renderer exist from the start, but stay unused until needed.
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     // Load a game with NO renderer set: the game runs and video is deferred.
     SDL_Libretro* lr = SDL_Libretro_Create();
@@ -4094,7 +4068,7 @@ static int SDLCALL test_MouseMotion(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    if (!test_InitVideo(NULL, NULL)) return TEST_SKIPPED;
+    if (!test_InitVideo(NULL, NULL)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
@@ -4131,7 +4105,7 @@ static int SDLCALL test_MousePort(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    if (!test_InitVideo(NULL, NULL)) return TEST_SKIPPED;
+    if (!test_InitVideo(NULL, NULL)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
@@ -4292,7 +4266,7 @@ static int SDLCALL test_Rotation(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -4597,12 +4571,10 @@ static int SDLCALL test_SetRenderer(void *arg) {
     SDL_Window* w2 = NULL;
     SDL_Renderer* r1 = NULL;
     SDL_Renderer* r2 = NULL;
-    if (!test_InitVideo(&w1, &r1)) return TEST_SKIPPED;
+    if (!test_InitVideo(&w1, &r1)) return TEST_ABORTED;
     if (!test_CreateWindowAndRenderer(&w2, &r2)) {
-        SDL_DestroyRenderer(r1);
-        SDL_DestroyWindow(w1);
         SDL_Quit();
-        return TEST_SKIPPED;
+        return TEST_ABORTED;
     }
 
     SDL_Libretro* lr = SDL_Libretro_Create();
@@ -5113,7 +5085,7 @@ static int SDLCALL test_PixelFormats(void *arg) {
 #else
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -5270,7 +5242,7 @@ static int SDLCALL test_VFSTruncate(void *arg) {
     return TEST_SKIPPED;
 #else
     char path[1024], tmpPath[1024];
-    SDL_snprintf(path, sizeof(path), "%stest_vfs_truncate.bin", SDL_GetBasePath());
+    SDL_snprintf(path, sizeof(path), "%s/test_vfs_truncate.bin", test_scratchDir);
     SDL_snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path);
     SDLTest_AssertCheck(SDL_SaveFile(path, "0123456789", 10) == true, "Seed file written");
 
@@ -5373,7 +5345,7 @@ static int SDLCALL test_SetVFS(void *arg) {
 
     // A full-path core opens its content through the custom VFS.
     char path[1024];
-    SDL_snprintf(path, sizeof(path), "%stest_set_vfs.vfs", SDL_GetBasePath());
+    SDL_snprintf(path, sizeof(path), "%s/test_set_vfs.vfs", test_scratchDir);
     SDLTest_AssertCheck(SDL_SaveFile(path, "SETVFS", 6) == true, "Content file written");
     test_vfsOpenCalls = 0;
     SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, TEST_CORE_PATH) == true, "LoadCore succeeds");
@@ -5912,7 +5884,7 @@ static int SDLCALL test_Menu(void *arg) {
     // The window and renderer exist from the start, but stay unused until needed.
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDLTest_AssertCheck(SDL_Libretro_CreateMenu(lr) == NULL, "CreateMenu without a renderer returns NULL");
@@ -6733,9 +6705,9 @@ static int SDLCALL test_Menu(void *arg) {
     SDL_Libretro_Destroy(lr);
 
     // Theme persistence round-trip through the config file.
-    SDL_RemovePath("menu_test.cfg");
+    SDL_RemovePath(test_Path("menu_test.cfg"));
     SDL_Libretro* lrSave = SDL_Libretro_Create();
-    SDL_Libretro_InitConfigFile(lrSave, "menu_test.cfg");
+    SDL_Libretro_InitConfigFile(lrSave, test_Path("menu_test.cfg"));
     SDL_Libretro_SetRenderer(lrSave, renderer);
     SDL_LibretroMenu* menuSave = SDL_Libretro_CreateMenu(lrSave);
     if (menuSave != NULL) {
@@ -6744,7 +6716,7 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_Libretro_SetMenuStyle(menuSave, SDL_LIBRETRO_MENU_STYLE_DRACULA);
         SDL_Libretro_SetMenuOpen(menuSave, false);
         SDLTest_AssertCheck(menuSave->settingsDirty == false && menuSave->configUnsaved == false, "Closing the menu flushes changed settings");
-        SDL_ini* peek = INI_Load("menu_test.cfg");
+        SDL_ini* peek = INI_Load(test_Path("menu_test.cfg"));
         SDLTest_AssertCheck(peek != NULL && INI_GetInt(peek, NULL, "menutheme", -1) == (Sint64)SDL_LIBRETRO_MENU_STYLE_DRACULA,
             "Closing the menu saves the config");
         INI_Destroy(peek);
@@ -6780,7 +6752,7 @@ static int SDLCALL test_Menu(void *arg) {
     SDL_Libretro_Destroy(lrSave); // Writes the config file.
 
     SDL_Libretro* lrLoad = SDL_Libretro_Create();
-    SDL_Libretro_InitConfigFile(lrLoad, "menu_test.cfg");
+    SDL_Libretro_InitConfigFile(lrLoad, test_Path("menu_test.cfg"));
     SDL_Libretro_SetRenderer(lrLoad, renderer);
     SDL_LibretroMenu* menuLoad = SDL_Libretro_CreateMenu(lrLoad);
     SDLTest_AssertCheck(menuLoad != NULL && SDL_Libretro_GetMenuStyle(menuLoad) == SDL_LIBRETRO_MENU_STYLE_DRACULA,
@@ -6832,7 +6804,7 @@ static int SDLCALL test_Menu(void *arg) {
     }
     SDL_Libretro_DestroyMenu(menuLoad);
     SDL_Libretro_Destroy(lrLoad);
-    SDL_RemovePath("menu_test.cfg");
+    SDL_RemovePath(test_Path("menu_test.cfg"));
 
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
@@ -6843,16 +6815,14 @@ static int SDLCALL test_Menu(void *arg) {
 static int SDLCALL test_MenuCorePicker(void *arg) {
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;
-    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
+    if (!test_InitVideo(&window, &renderer)) return TEST_ABORTED;
 
-    // Write .info files next to the built test cores so the directory scan
-    // offers two candidates for .txt content.
-    char coreDir[4096];
-    SDL_strlcpy(coreDir, TEST_CORE_PATH, sizeof(coreDir));
-    char* slash = SDL_strrchr(coreDir, '/');
-    if (slash != NULL) {
-        *slash = '\0';
-    }
+    // Copy the test cores into a scratch directory and write .info files next
+    // to them, so the directory scan offers two candidates for .txt content.
+    const char* coreDir = test_Path("picker_cores");
+    SDL_CreateDirectory(coreDir);
+    SDL_CopyFile(TEST_CORE_PATH, test_Path("picker_cores/test_core" SDL_LIBRETRO_CORE_EXTENSION));
+    SDL_CopyFile(TEST_CORE_NOVFS_PATH, test_Path("picker_cores/test_core_novfs" SDL_LIBRETRO_CORE_EXTENSION));
     char infoPath[4096];
     char infoPathNovfs[4096];
     const char* info1 = "corename = \"Test Core\"\nsupported_extensions = \"txt\"\n";
@@ -6918,7 +6888,7 @@ static int SDLCALL test_MenuCorePicker(void *arg) {
         SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "Single match loads the game directly");
 
         // Content no core can load leaves the running game alone.
-        const char* unsupportedPath = "menu_unsupported.pdf";
+        const char* unsupportedPath = test_Path("menu_unsupported.pdf");
         SDL_SaveFile(unsupportedPath, "%PDF", 4);
         SDL_Libretro_MenuLoadGame(menu, unsupportedPath);
         SDLTest_AssertCheck(SDL_Libretro_IsCoreReady(lr) == true, "Unsupported content keeps the core loaded");
@@ -7069,11 +7039,17 @@ int main(int argc, char *argv[]) {
     };
 
     SDLTest_CommonState *state = SDLTest_CommonCreateState(argv, 0);
-    if (!test_CreateScratchDir()) {
-        SDL_Log("Could not create the scratch directory '%s': %s", test_scratchDir, SDL_GetError());
+    // Named after the clock and the thread, so concurrent runs get their own.
+    SDL_snprintf(test_scratchDir, sizeof(test_scratchDir), "%ssdl_libretro_test_%" SDL_PRIx64, SDL_GetBasePath(),
+        SDL_GetPerformanceCounter() ^ ((Uint64)SDL_GetCurrentThreadID() << 32));
+    if (SDL_GetPathInfo(test_scratchDir, NULL) || !SDL_CreateDirectory(test_scratchDir)) {
+        SDL_Log("Could not create the scratch directory '%s'", test_scratchDir);
         SDLTest_CommonDestroyState(state);
         return 1;
     }
+    // Keeps SDL_GetPrefPath(), and so the default save directory, inside it on
+    // Linux. Set on the process, as SDL_Quit() discards SDL's own environment.
+    SDL_setenv_unsafe("XDG_DATA_HOME", test_scratchDir, 1);
     SDLTest_TestSuiteRunner *runner = SDLTest_CreateTestSuiteRunner(state, suites);
     int result = SDLTest_ExecuteTestSuiteRunner(runner);
     SDLTest_DestroyTestSuiteRunner(runner);
