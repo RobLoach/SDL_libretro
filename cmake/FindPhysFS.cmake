@@ -13,7 +13,7 @@ include(FetchContent)
 FetchContent_Declare(
     physfs
     GIT_REPOSITORY https://github.com/icculus/physfs.git
-    GIT_TAG c30aa9086d4caf7548ee76655376aa7aa9098ffc
+    GIT_TAG 3fe80d8762eb8effa1883d487bda109a79dfb081
     SOURCE_SUBDIR _sdl_libretro_no_cmake
 )
 FetchContent_MakeAvailable(physfs)
