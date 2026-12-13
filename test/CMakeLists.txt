@@ -115,10 +115,12 @@ if(SDL_LIBRETRO_PHYSFS)
         TEST_SIBLINGS_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_siblings.zip"
         TEST_FOPEN_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_fopen.zip"
         TEST_JUNK_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_junk.zip")
-else()
-    # The test opts into PhysFS in source; turn it back off.
-    target_compile_definitions(SDL_libretro_test PRIVATE SDL_LIBRETRO_DISABLE_PHYSFS)
 endif()
+
+# Compile check: the implementation still compiles when SDL_libretro.h was
+# already included earlier in the translation unit.
+add_executable(SDL_libretro_include_test SDL_libretro_include_test.c)
+target_link_libraries(SDL_libretro_include_test PRIVATE SDL_libretro)
 
 # Build the project first, so `make test` works straight after configuring.
 add_test(NAME SDL_libretro_test_build
@@ -126,4 +128,5 @@ add_test(NAME SDL_libretro_test_build
 set_tests_properties(SDL_libretro_test_build PROPERTIES FIXTURES_SETUP SDL_libretro_built)
 
 add_test(NAME SDL_libretro_test COMMAND SDL_libretro_test)
-set_tests_properties(SDL_libretro_test PROPERTIES FIXTURES_REQUIRED SDL_libretro_built)
+add_test(NAME SDL_libretro_include_test COMMAND SDL_libretro_include_test)
+set_tests_properties(SDL_libretro_test SDL_libretro_include_test PROPERTIES FIXTURES_REQUIRED SDL_libretro_built)

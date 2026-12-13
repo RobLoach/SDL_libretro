@@ -18,7 +18,31 @@ foreach(SDL_LIBRETRO_VENDOR_FILE
     endif()
 endforeach()
 
-find_package(SDL3 REQUIRED)
+# include/SDL_libretro.h carries its own copy of the version; keep the two
+# from drifting apart.
+file(STRINGS "${PROJECT_SOURCE_DIR}/include/SDL_libretro.h" SDL_LIBRETRO_VERSION_LINES
+    REGEX "^#define SDL_LIBRETRO_(MAJOR|MINOR|MICRO)_VERSION[ \t]+[0-9]+")
+set(SDL_LIBRETRO_HEADER_VERSION "")
+foreach(SDL_LIBRETRO_VERSION_PART MAJOR MINOR MICRO)
+    set(SDL_LIBRETRO_VERSION_NUMBER "?")
+    foreach(SDL_LIBRETRO_VERSION_LINE IN LISTS SDL_LIBRETRO_VERSION_LINES)
+        if(SDL_LIBRETRO_VERSION_LINE MATCHES "^#define SDL_LIBRETRO_${SDL_LIBRETRO_VERSION_PART}_VERSION[ \t]+([0-9]+)")
+            set(SDL_LIBRETRO_VERSION_NUMBER "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+    list(APPEND SDL_LIBRETRO_HEADER_VERSION "${SDL_LIBRETRO_VERSION_NUMBER}")
+endforeach()
+list(JOIN SDL_LIBRETRO_HEADER_VERSION "." SDL_LIBRETRO_HEADER_VERSION)
+if(NOT SDL_LIBRETRO_HEADER_VERSION STREQUAL PROJECT_VERSION)
+    message(FATAL_ERROR "Version mismatch: CMakeLists.txt has ${PROJECT_VERSION}, but the "
+        "SDL_LIBRETRO_*_VERSION macros in include/SDL_libretro.h give ${SDL_LIBRETRO_HEADER_VERSION}. "
+        "Update both, along with PROJECT_NUMBER in .Doxyfile.")
+endif()
+
+# SDL 3.4 is the minimum: the library uses SDL_SavePNG() and
+# SDL_SCALEMODE_PIXELART. Keep the version in step with cmake/FindSDL3.cmake,
+# cmake/SDL_libretroConfig.cmake.in and the check in include/SDL_libretro.h.
+find_package(SDL3 3.4 REQUIRED)
 
 # Development conveniences and the optional components default to on only
 # when SDL_libretro is the top-level project, not when it's added with
@@ -41,6 +65,10 @@ include(GNUInstallDirs)
 # Header-only (INTERFACE) library. Consumers define SDL_LIBRETRO_IMPLEMENTATION
 # in exactly one translation unit before including <SDL_libretro.h>.
 add_library(SDL_libretro INTERFACE)
+# The namespaced name matches the installed package's target, so consumers can
+# link SDL_libretro::SDL_libretro whether they use find_package(),
+# add_subdirectory() or FetchContent.
+add_library(SDL_libretro::SDL_libretro ALIAS SDL_libretro)
 
 target_include_directories(SDL_libretro INTERFACE
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
@@ -55,8 +83,7 @@ target_include_directories(SDL_libretro INTERFACE
 # and in-tree targets can't be exported, so the installed package config
 # attaches the SDL3 dependency instead (cmake/SDL_libretroConfig.cmake.in).
 target_link_libraries(SDL_libretro INTERFACE
-    $<BUILD_INTERFACE:SDL3::SDL3>
-    ${CMAKE_DL_LIBS})
+    $<BUILD_INTERFACE:SDL3::SDL3>)
 target_compile_features(SDL_libretro INTERFACE c_std_99)
 
 # PhysFS-backed archive loading (SDL_libretro_physfs.h). Kept out of the base
@@ -66,6 +93,11 @@ if(SDL_LIBRETRO_PHYSFS)
     find_package(SDL_PhysFS REQUIRED) # SDL_PhysFS header-only interface
 
     add_library(SDL_libretro_physfs INTERFACE)
+    add_library(SDL_libretro::SDL_libretro_physfs ALIAS SDL_libretro_physfs)
+    # Linking the target is what enables PhysFS. The macro is defined empty so
+    # a source that also has "#define SDL_LIBRETRO_ENABLE_PHYSFS" isn't a
+    # macro redefinition.
+    target_compile_definitions(SDL_libretro_physfs INTERFACE "SDL_LIBRETRO_ENABLE_PHYSFS=")
     target_link_libraries(SDL_libretro_physfs INTERFACE
         SDL_libretro
         SDL_PhysFS
@@ -81,9 +113,11 @@ if(SDL_LIBRETRO_MENU)
     endif()
 
     add_library(SDL_libretro_menu INTERFACE)
+    add_library(SDL_libretro::SDL_libretro_menu ALIAS SDL_libretro_menu)
     # The repository root is on the path so nuklear_console's default
-    # "vendor/c-vector/cvector.h" and "vendor/tinydir/tinydir.h" includes
-    # resolve against the sibling submodules in vendor/.
+    # "vendor/c-vector/cvector.h" include resolves against the sibling
+    # submodule in vendor/. (Its tinydir include is unused: the file browser
+    # goes through nuklear_console's SDL3 backend.)
     target_include_directories(SDL_libretro_menu INTERFACE
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/vendor/Nuklear>
@@ -91,7 +125,10 @@ if(SDL_LIBRETRO_MENU)
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/vendor/nuklear_gamepad>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/vendor/nuklear_tinted>
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/vendor/tinted-c/include>)
-    target_compile_definitions(SDL_libretro_menu INTERFACE SDL_LIBRETRO_ENABLE_MENU)
+    # Linking the target is what enables the menu. The macro is defined empty
+    # so a source that also has "#define SDL_LIBRETRO_ENABLE_MENU" isn't a
+    # macro redefinition.
+    target_compile_definitions(SDL_libretro_menu INTERFACE "SDL_LIBRETRO_ENABLE_MENU=")
     target_link_libraries(SDL_libretro_menu INTERFACE SDL_libretro)
     if(UNIX)
         # Nuklear's font baking uses libm.
@@ -114,9 +151,6 @@ if(SDL_LIBRETRO_BUILD_EXAMPLES)
         target_link_libraries(SDL_libretro_app PRIVATE SDL_libretro SDL_libretro_menu)
         if(SDL_LIBRETRO_PHYSFS)
             target_link_libraries(SDL_libretro_app PRIVATE SDL_libretro_physfs)
-        else()
-            # The app opts into PhysFS in source; turn it back off.
-            target_compile_definitions(SDL_libretro_app PRIVATE SDL_LIBRETRO_DISABLE_PHYSFS)
         endif()
     endif()
 endif()
@@ -160,7 +194,8 @@ if(PROJECT_IS_TOP_LEVEL)
     write_basic_package_version_file(
         ${PROJECT_BINARY_DIR}/SDL_libretroConfigVersion.cmake
         VERSION ${PROJECT_VERSION}
-        COMPATIBILITY SameMajorVersion)
+        COMPATIBILITY SameMajorVersion
+        ARCH_INDEPENDENT)
 
     install(FILES
         ${PROJECT_BINARY_DIR}/SDL_libretroConfig.cmake
