@@ -2646,6 +2646,8 @@ static int SDLCALL test_LoadGameFailure(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "A shutdown request from the failed load is dropped");
     // Read the field: SDL_Libretro_GetMemoryMapCount() is 0 without a game either way.
     SDLTest_AssertCheck(lr->core.memoryMapDescriptorCount == 0, "The failed load's memory map is dropped");
+    SDLTest_AssertCheck(lr->core.contentPath[0] == '\0' && lr->core.contentDir[0] == '\0' && lr->core.contentExt[0] == '\0' &&
+        SDL_strcmp(lr->core.contentName, lr->core.libraryName) == 0, "The failed load's content identity is dropped, name '%s'", lr->core.contentName);
     SDL_RemovePath(rejected);
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds after the core rejected content");
     SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "The new game runs");
