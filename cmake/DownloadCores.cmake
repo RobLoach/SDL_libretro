@@ -6,11 +6,8 @@ set(SDL_LIBRETRO_CORES
 
 file(MAKE_DIRECTORY "${SDL_LIBRETRO_CORES_DIR}")
 
-# The cores are prebuilt binaries from floating "latest"/"nightly" URLs, which
-# the example app then loads and runs. Those URLs change content daily, so
-# they can't be pinned with EXPECTED_HASH; the download is at least held to a
-# verified TLS connection (off by default before CMake 3.31) and to timeouts,
-# so a stalled server can't hang the configure step.
+# The nightly URLs change content daily, so they can't be pinned with
+# EXPECTED_HASH. TLS verification is off by default before CMake 3.31.
 set(SDL_LIBRETRO_DOWNLOAD_ARGS
     TLS_VERIFY ON
     TIMEOUT 300
@@ -53,8 +50,7 @@ function(sdl_libretro_download_cores)
             RESULT_VARIABLE EXTRACT_RESULT
         )
         if(NOT EXTRACT_RESULT EQUAL 0)
-            # Remove the broken archive, and anything it half-extracted, so
-            # the next configure downloads it again rather than skipping it.
+            # Remove the broken archive so the next configure downloads it again.
             message(WARNING "Failed to extract ${ARCHIVE_NAME}")
             file(REMOVE "${ARCHIVE_PATH}" "${SDL_LIBRETRO_CORES_DIR}/${CORE_NAME}")
         endif()
@@ -108,17 +104,7 @@ function(sdl_libretro_copy_core_info)
     endforeach()
 endfunction()
 
-# Say what is about to be fetched, since it happens by default for a
-# top-level build and the example app runs the result.
-if(EMSCRIPTEN)
-    set(SDL_LIBRETRO_CORES_SOURCE "https://github.com/konsumer/libretro-wasm-cores (nightly release)")
-else()
-    set(SDL_LIBRETRO_CORES_SOURCE "https://buildbot.libretro.com/nightly")
-endif()
-list(JOIN SDL_LIBRETRO_CORES ", " SDL_LIBRETRO_CORES_LIST)
-message(STATUS "SDL_LIBRETRO_DOWNLOAD_CORES is ON: downloading prebuilt libretro cores "
-    "(${SDL_LIBRETRO_CORES_LIST}) from ${SDL_LIBRETRO_CORES_SOURCE} into ${SDL_LIBRETRO_CORES_DIR}. "
-    "Configure with -DSDL_LIBRETRO_DOWNLOAD_CORES=OFF to skip this.")
+message(STATUS "Downloading libretro cores into ${SDL_LIBRETRO_CORES_DIR} (-DSDL_LIBRETRO_DOWNLOAD_CORES=OFF to skip)")
 
 if(EMSCRIPTEN)
     sdl_libretro_download_wasm_cores("https://github.com/konsumer/libretro-wasm-cores/releases/download/nightly")
