@@ -66,9 +66,45 @@ static bool SDL_Libretro_MenuLoadGameNow(SDL_LibretroMenu* menu, const char* pat
 
 /**
  * @internal
- * Fill coreChoices with the scanned cores that best fit the path (see
- * SDL_Libretro_FindCoresForContent()). For an archive, that's by the content
- * a load would pick from it.
+ * Whether a scanned core can be loaded: its library sits beside its .info
+ * file. The core library lists every .info file, with or without one.
+ */
+static bool SDL_Libretro_MenuCoreInstalled(const SDL_Libretro_CoreInfo* info) {
+    return info != NULL && info->path != NULL && SDL_GetPathInfo(info->path, NULL);
+}
+
+/**
+ * @internal
+ * Whether the loaded core is the given scanned core.
+ */
+static bool SDL_Libretro_MenuCoreIsLoaded(SDL_LibretroMenu* menu, const SDL_Libretro_CoreInfo* info) {
+    return SDL_Libretro_IsCoreReady(menu->lr) && SDL_strcmp(menu->lr->core.corePath, info->path) == 0;
+}
+
+/**
+ * @internal
+ * Report a failed load: in the menu when it's open, otherwise on screen over
+ * the game.
+ */
+static void SDL_Libretro_MenuShowLoadError(SDL_LibretroMenu* menu, const char* format, const char* path) {
+    char fileName[128];
+    char message[192];
+    SDL_Libretro_GetFileName(fileName, sizeof(fileName), path, true);
+    SDL_snprintf(message, sizeof(message), format, fileName);
+    SDL_Log("%s", message);
+    if (SDL_Libretro_IsMenuOpen(menu)) {
+        nk_console_show_message(menu->console, message);
+    }
+    else {
+        SDL_Libretro_SetMessage(menu->lr, message, 3.0);
+    }
+}
+
+/**
+ * @internal
+ * Fill coreChoices with the installed scanned cores that best fit the path
+ * (see SDL_Libretro_FindCoresForContent()). For an archive, that's by the
+ * content a load would pick from it.
  *
  * @return The number of candidates collected.
  */
@@ -92,7 +128,19 @@ static int SDL_Libretro_MenuCollectCoreCandidates(SDL_LibretroMenu* menu, const 
         archivePath = path;
     }
 #endif
-    SDL_Libretro_FindCoresForContent(lr, contentPath, archivePath, menu->coreChoices, &menu->coreChoicesCount);
+    // Keep the installed cores, then only those sharing the best fit left.
+    int found = SDL_Libretro_FindCoresForContent(lr, contentPath, archivePath, menu->coreChoices, NULL);
+    int installed = 0;
+    for (int i = 0; i < found; i++) {
+        if (SDL_Libretro_MenuCoreInstalled(menu->coreChoices[i])) {
+            menu->coreChoices[installed++] = menu->coreChoices[i];
+        }
+    }
+    int best = installed > 0 ? SDL_Libretro_CoreMatchScore(menu->coreChoices[0], contentPath, archivePath) : 0;
+    while (menu->coreChoicesCount < installed &&
+           SDL_Libretro_CoreMatchScore(menu->coreChoices[menu->coreChoicesCount], contentPath, archivePath) == best) {
+        menu->coreChoicesCount++;
+    }
     return menu->coreChoicesCount;
 }
 
@@ -132,6 +180,14 @@ static void SDL_Libretro_MenuLoadPendingGame(SDL_LibretroMenu* menu) {
         return;
     }
 
+    // Content that isn't there can't load, so don't offer cores or give up the
+    // running game for it.
+    if (!SDL_Libretro_ContentExists(menu->lr, menu->loadGamePath)) {
+        SDL_Libretro_MenuShowLoadError(menu, "File not found: %s", menu->loadGamePath);
+        menu->loadGamePath[0] = '\0';
+        return;
+    }
+
     // More than one core can open this file: let the user pick. The current
     // core keeps running until a choice is made. Open the menu so the picker is
     // visible even when the load was triggered from outside it (e.g. a drop
@@ -146,27 +202,16 @@ static void SDL_Libretro_MenuLoadPendingGame(SDL_LibretroMenu* menu) {
     }
 
     // No scanned core fits, so only the loaded core could open it. When it
-    // can't either, say so and leave the running game alone: in the menu
-    // when it's open, otherwise on screen over the game.
+    // can't either, say so and leave the running game alone.
     if (candidates == 0 && !SDL_Libretro_MenuCoreAcceptsContent(menu, menu->loadGamePath)) {
-        char fileName[128];
-        char message[192];
-        SDL_Libretro_GetFileName(fileName, sizeof(fileName), menu->loadGamePath, true);
-        SDL_snprintf(message, sizeof(message), "No core can load %s", fileName);
-        SDL_Log("%s", message);
-        if (SDL_Libretro_IsMenuOpen(menu)) {
-            nk_console_show_message(menu->console, message);
-        }
-        else {
-            SDL_Libretro_SetMessage(menu->lr, message, 3.0);
-        }
+        SDL_Libretro_MenuShowLoadError(menu, "No core can load %s", menu->loadGamePath);
         menu->loadGamePath[0] = '\0';
         return;
     }
 
     // Drop the previous core so the loader picks the right one for the
-    // content, unless it's the only one that can.
-    if (candidates > 0) {
+    // content, unless it's the only one that can or already the one that fits.
+    if (candidates > 0 && !SDL_Libretro_MenuCoreIsLoaded(menu, menu->coreChoices[0])) {
         SDL_Libretro_UnloadCore(menu->lr);
     }
     SDL_Libretro_MenuLoadGameNow(menu, menu->loadGamePath);
