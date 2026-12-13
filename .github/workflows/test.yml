@@ -17,8 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         # Per entry: "cc" picks the compiler, "cflags" is passed as CFLAGS,
-        # "args" is appended to the CMake configure line, and "build-only: true"
-        # skips the test step.
+        # "args" is appended to the CMake configure line, "render-driver" sets
+        # SDL_RENDER_DRIVER for the tests, and "build-only: true" skips them.
         include:
           - name: Linux GCC
             os: ubuntu-latest
@@ -34,16 +34,22 @@ jobs:
             os: ubuntu-latest
             cflags: -DSDL_LIBRETRO_ENABLE_REWIND_DELTA
             args: -DSDL_LIBRETRO_BUILD_EXAMPLES=OFF
+          # The software renderer keeps Mesa's GL driver, which LeakSanitizer
+          # reports leaks in, out of the test process.
           - name: Linux GCC, ASan + UBSan
             os: ubuntu-latest
+            render-driver: software
             cflags: -fsanitize=address,undefined -fno-omit-frame-pointer -g
             args: -DSDL_LIBRETRO_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Debug
           - name: macOS
             os: macos-latest
+            render-driver: software
             args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON
           # PhysFS is off: its SDL3 platform backend does not compile with MSVC.
+          # Build-only: the tests hard-code /tmp paths.
           - name: Windows, no PhysFS
             os: windows-latest
+            build-only: true
             args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON -DSDL_LIBRETRO_PHYSFS=OFF
     steps:
       - uses: actions/checkout@v7
@@ -78,6 +84,8 @@ jobs:
 
       - name: Test
         if: ${{ !matrix.build-only }}
+        env:
+          SDL_RENDER_DRIVER: ${{ matrix.render-driver }}
         run: ctest --test-dir build -C Release --output-on-failure
 
   # Build-only: the Emscripten demo is otherwise built just by the Docs
