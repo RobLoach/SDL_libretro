@@ -954,8 +954,6 @@ struct SDL_Libretro {
     unsigned char* rewindReference;
     unsigned char* rewindScratch;
     unsigned char* rewindEncodeScratch; /* reusable worst-case-sized buffer for one-pass delta encoding */
-    unsigned char* rewindSpare; /* one buffer kept from the last budget eviction, reused by the next capture */
-    size_t rewindSpareCapacity;
     SDL_LibretroRewindDelta* rewindEntries;
     size_t rewindSlotSize;
     size_t rewindBytes; /* live encoded delta bytes currently stored */
@@ -968,7 +966,6 @@ struct SDL_Libretro {
     bool rewindEnabled; /**< When enabled, will capture serialized frames to allow rewinding. */
     bool rewindHasReference;
     bool rewindActive; /**< true only during a backward step's re-run (mutes audio, neutralizes input) */
-    bool rewindAllocFailed; /**< The buffers could not be allocated; not retried until the rewind settings change or the game is unloaded. */
 
     // Input
     SDL_Gamepad* gamepads[SDL_LIBRETRO_MAX_USERS];

@@ -174,7 +174,7 @@ static bool SDL_Libretro_RewindDecodeDelta(const unsigned char* delta, size_t de
  * @internal
  * Allocate the rewind buffers for the loaded game's current serialize size.
  *
- * Leaves the rewind settings alone, so a core that reports no state size yet can be retried later. An allocation failure is logged and remembered in `rewindAllocFailed`, which stops SDL_Libretro_RewindCapture() retrying it on every frame.
+ * A core that reports no state size yet can be retried later. An allocation failure turns rewind off, as SDL_Libretro_RewindCapture() would otherwise retry it on every frame.
  *
  * @returns true on success, false when the core reports no state size or on allocation failure.
  */
@@ -206,10 +206,8 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
         SDL_free(scratch);
         SDL_free(encScratch);
         SDL_free(entries);
-        if (!lr->rewindAllocFailed) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to allocate rewind buffers (%u snapshots, %zu byte states), so rewind is unavailable", lr->rewindCapacity, slotSize);
-        }
-        lr->rewindAllocFailed = true;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to allocate rewind buffers (%u snapshots, %zu byte states), disabling rewind", lr->rewindCapacity, slotSize);
+        SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
         SDL_SetError("[SDL_Libretro] Failed to allocate rewind buffers");
         return false;
     }
@@ -226,7 +224,6 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
     lr->rewindFrameCounter = 0;
     lr->rewindHasReference = false;
     lr->rewindActive = false;
-    lr->rewindAllocFailed = false;
     return true;
 }
 
@@ -243,7 +240,7 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
  * @param enabled true to enable, false to disable.
  * @param bufferFrames maximum number of state snapshots to keep (0 for a sensible default of 300, roughly 5 seconds at 60 fps).
  * @param captureInterval capture a snapshot every N frames (0 for the default of 1, i.e. every frame). Provide a larger number in order to allow a longer rewind duration.
- * @returns true on success, false on allocation failure or if the loaded game reports no state size. Rewind stays enabled either way, and the buffer is allocated once it can be.
+ * @returns true on success, false on allocation failure, which turns rewind off, or if the loaded game reports no state size. In that last case rewind stays enabled, and the buffer is allocated once the core reports a size.
  * @see SDL_Libretro_SetRewindMemoryLimit()
  */
 bool SDL_Libretro_SetRewindEnabled(SDL_Libretro* lr, bool enabled, unsigned bufferFrames, unsigned captureInterval) {
@@ -304,7 +301,7 @@ double SDL_Libretro_GetRewindRemaining(const SDL_Libretro* lr) {
 /**
  * Get the approximate memory currently held by the rewind buffer, in bytes.
  *
- * Includes the encoded delta history plus the fixed reference/scratch buffers, the delta encode buffer (with SDL_LIBRETRO_ENABLE_REWIND_DELTA), the spare snapshot buffer and the entry table. Useful for debug overlays and tuning the memory limit.
+ * Includes the encoded delta history plus the fixed reference/scratch buffers, the delta encode buffer (with SDL_LIBRETRO_ENABLE_REWIND_DELTA) and the entry table. Useful for debug overlays and tuning the memory limit.
  *
  * @param lr the libretro context.
  * @returns total bytes held by the rewind subsystem, or 0 if disabled.
@@ -318,7 +315,6 @@ size_t SDL_Libretro_GetRewindMemoryUsage(const SDL_Libretro* lr) {
 #ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
     if (lr->rewindEncodeScratch) total += SDL_Libretro_RewindMaxEncodedSize(lr->rewindSlotSize);
 #endif
-    total += lr->rewindSpareCapacity;
     if (lr->rewindEntries) total += (size_t)lr->rewindCapacity * sizeof(SDL_LibretroRewindDelta);
     return total;
 }
@@ -409,6 +405,21 @@ bool SDL_Libretro_SetRewindMemoryDuration(SDL_Libretro* lr, double seconds) {
 
 /**
  * @internal
+ * Move the oldest snapshot's buffer into the empty `slot` when storing `size` more bytes would exceed the byte budget.
+ *
+ * That snapshot would be evicted after the capture anyway. Without this, a buffer held to its byte budget would free a snapshot and allocate another on every captured frame.
+ */
+static void SDL_Libretro_RewindReuseOldest(SDL_Libretro* lr, SDL_LibretroRewindDelta* slot, size_t size) {
+    if (slot->data || lr->rewindCount == 0 || lr->rewindMaxBytes == 0 || lr->rewindBytes + size <= lr->rewindMaxBytes) return;
+
+    SDL_LibretroRewindDelta* oldest = &lr->rewindEntries[(lr->rewindHead + lr->rewindCapacity - lr->rewindCount) % lr->rewindCapacity];
+    *slot = *oldest;
+    SDL_zerop(oldest);
+    lr->rewindCount--;
+}
+
+/**
+ * @internal
  * Captures the current instance state into the rewind buffer.
  */
 static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
@@ -416,9 +427,8 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
 
     // Some cores report no state size until they've run a frame
     // (RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE), so allocate once they do.
-    // A failed allocation isn't retried: it would fail again on every frame.
     if (!lr->rewindReference) {
-        if (lr->rewindAllocFailed || lr->core.symbols.retro_serialize_size() == 0 || !SDL_Libretro_RewindAllocate(lr)) return;
+        if (lr->core.symbols.retro_serialize_size() == 0 || !SDL_Libretro_RewindAllocate(lr)) return;
     }
 
     lr->rewindFrameCounter++;
@@ -491,16 +501,8 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
     // Reuse the slot's existing allocation when it's already big enough; only (re)allocate when the snapshot needs more room. At steady state this stops allocating entirely, avoiding a malloc/free on every captured frame.
     //
     // rewindBytes tracks allocated snapshot memory (capacity), so it stays accurate whether or not a slot is overwritten in place.
-    if (slot->capacity < storeSize && lr->rewindSpareCapacity >= storeSize) {
-        // The buffer of the snapshot last evicted for the byte budget fits, so take it rather than allocating.
-        SDL_free(slot->data);
-        lr->rewindBytes += lr->rewindSpareCapacity - slot->capacity;
-        slot->data = lr->rewindSpare;
-        slot->capacity = lr->rewindSpareCapacity;
-        lr->rewindSpare = NULL;
-        lr->rewindSpareCapacity = 0;
-    }
-    else if (slot->capacity < storeSize) {
+    SDL_Libretro_RewindReuseOldest(lr, slot, storeSize);
+    if (slot->capacity < storeSize) {
         unsigned char* data = (unsigned char*)SDL_realloc(slot->data, storeSize);
         if (!data) return;
         lr->rewindBytes += storeSize - slot->capacity;
@@ -516,17 +518,10 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
     lr->rewindScratch = swap;
 #else
     // Full-state mode. The slot must hold the previous state verbatim, which is exactly what `reference` already contains. Rather than memcpy a multi-MB state into the slot every frame, donate the reference buffer to the slot and recycle the slot's old (evicted) buffer as the next scratch, a few pointer assignments instead of a full state-sized copy. The new state in `scratch` becomes the reference. Both buffers are sized to slotSize, so in steady state no allocation happens at all.
+    SDL_Libretro_RewindReuseOldest(lr, slot, lr->rewindSlotSize);
     unsigned char* recycled = slot->data; // old state being evicted from this slot (NULL until first wrap)
     size_t recycledCap = slot->capacity;
-    if (recycledCap < lr->rewindSlotSize && lr->rewindSpareCapacity == lr->rewindSlotSize) {
-        // The buffer of the snapshot last evicted for the byte budget is the right size, so take it rather than allocating. Until the ring wraps the slot is empty, so this is what keeps a budget-limited buffer from allocating a state on every capture.
-        SDL_free(recycled);
-        recycled = lr->rewindSpare;
-        recycledCap = lr->rewindSpareCapacity;
-        lr->rewindSpare = NULL;
-        lr->rewindSpareCapacity = 0;
-    }
-    else if (recycledCap < lr->rewindSlotSize) {
+    if (recycledCap < lr->rewindSlotSize) {
         // Slot's buffer can't serve as a full-state scratch; grow it before mutating anything so a failure leaves the ring and buffers untouched.
         unsigned char* grown = (unsigned char*)SDL_realloc(recycled, lr->rewindSlotSize);
         if (!grown) return;
@@ -606,21 +601,13 @@ static bool SDL_Libretro_RewindStepState(SDL_Libretro* lr) {
  * Drop the oldest snapshots until the stored delta memory fits the budget.
  *
  * Always retains at least the most recent snapshot so a non-zero budget can't empty the buffer entirely. A zero budget means unbounded (no-op).
- *
- * One evicted buffer is kept as a spare, outside the budget, for the next capture to reuse. Otherwise a buffer held to its byte budget would free a snapshot and allocate another on every captured frame.
  */
 static void SDL_Libretro_RewindEvictToBudget(SDL_Libretro* lr) {
     if (!lr->rewindEnabled || lr->rewindMaxBytes == 0 || !lr->rewindEntries) return;
 
     while (lr->rewindBytes > lr->rewindMaxBytes && lr->rewindCount > 1) {
         unsigned tail = (lr->rewindHead + lr->rewindCapacity - lr->rewindCount) % lr->rewindCapacity;
-        SDL_LibretroRewindDelta* entry = &lr->rewindEntries[tail];
-        if (!lr->rewindSpare && entry->data) {
-            lr->rewindSpare = entry->data;
-            lr->rewindSpareCapacity = entry->capacity;
-            entry->data = NULL;
-        }
-        SDL_Libretro_RewindFreeEntry(lr, entry);
+        SDL_Libretro_RewindFreeEntry(lr, &lr->rewindEntries[tail]);
         lr->rewindCount--;
     }
 }
@@ -643,9 +630,6 @@ static void SDL_Libretro_ClearRewind(SDL_Libretro* lr) {
             lr->rewindEntries[i].capacity = 0;
         }
     }
-    SDL_free(lr->rewindSpare);
-    lr->rewindSpare = NULL;
-    lr->rewindSpareCapacity = 0;
     lr->rewindBytes = 0;
     lr->rewindHead = 0;
     lr->rewindCount = 0;
@@ -672,7 +656,6 @@ static void SDL_Libretro_RewindFree(SDL_Libretro* lr) {
     lr->rewindEncodeScratch = NULL;
     lr->rewindSlotSize = 0;
     lr->rewindActive = false;
-    lr->rewindAllocFailed = false;
 }
 
 #endif /* SDL_LIBRETRO_REWIND_IMPL_ONCE */

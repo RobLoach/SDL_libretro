@@ -1470,8 +1470,8 @@ static bool rewind_stub_unserialize(const void* data, size_t size) {
 }
 
 /**
- * Memory functions that fail every allocation while g_rewindFailAlloc is set,
- * counting the attempts, to stand in for a rewind buffer too large to allocate.
+ * Memory functions that count allocations, and fail them while g_rewindFailAlloc
+ * is set, to stand in for a rewind buffer too large to allocate.
  */
 static SDL_malloc_func g_rewindMalloc;
 static SDL_calloc_func g_rewindCalloc;
@@ -1610,8 +1610,6 @@ static int SDLCALL test_RewindBuffer(void *arg) {
     size_t budget = lr->rewindBytes / 2;
     SDL_Libretro_SetRewindMemoryLimit(lr, budget);
     SDLTest_AssertCheck(lr->rewindCount == 3 && lr->rewindBytes <= budget, "Byte budget caps the history at %u snapshots", lr->rewindCount);
-    SDLTest_AssertCheck(lr->rewindSpare != NULL, "Evicted buffer kept as a spare");
-    SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryUsage(lr) >= fixedUsage + lr->rewindBytes + lr->rewindSpareCapacity, "Memory usage counts the spare buffer");
     SDL_GetMemoryFunctions(&g_rewindMalloc, &g_rewindCalloc, &g_rewindRealloc, &g_rewindFree);
     SDL_SetMemoryFunctions(rewind_test_malloc, rewind_test_calloc, rewind_test_realloc, g_rewindFree);
     g_rewindAllocCalls = 0;
@@ -1629,8 +1627,6 @@ static int SDLCALL test_RewindBuffer(void *arg) {
 #ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
     SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryUsage(lr) >= fixedUsage + SDL_Libretro_RewindMaxEncodedSize(sizeof(g_rewindState)), "Memory usage counts the delta encode buffer");
 #endif
-    SDL_Libretro_ClearRewind(lr);
-    SDLTest_AssertCheck(lr->rewindSpare == NULL && lr->rewindSpareCapacity == 0, "ClearRewind frees the spare buffer");
 
     // With a buffer, negative speed rewinds; disabling rewind mid-rewind resumes play.
     SDL_Libretro_SetSpeed(lr, -1.0f);
@@ -1670,25 +1666,18 @@ static int SDLCALL test_RewindBuffer(void *arg) {
     SDL_Libretro_RewindCapture(lr);
     SDLTest_AssertCheck(lr->rewindReference != NULL && lr->rewindCount == 1, "Capture allocates once the core reports a size");
 
-    // Buffers that can't be allocated are tried once, not on every captured frame, until the settings change.
-    g_rewindStubReady = false;
-    SDL_Libretro_SetRewindEnabled(lr, true, 16, 1);
-    g_rewindStubReady = true;
+    // Buffers that can't be allocated turn rewind off, rather than being retried on every captured frame.
     SDL_GetMemoryFunctions(&g_rewindMalloc, &g_rewindCalloc, &g_rewindRealloc, &g_rewindFree);
     SDL_SetMemoryFunctions(rewind_test_malloc, rewind_test_calloc, rewind_test_realloc, g_rewindFree);
     g_rewindFailAlloc = true;
-    SDL_Libretro_RewindCapture(lr);
+    bool allocated = SDL_Libretro_SetRewindEnabled(lr, true, 16, 1);
     g_rewindFailAlloc = false;
-    SDLTest_AssertCheck(lr->rewindReference == NULL && lr->rewindAllocFailed, "Failed rewind allocation is remembered");
-    g_rewindAllocCalls = 0;
+    SDL_SetMemoryFunctions(g_rewindMalloc, g_rewindCalloc, g_rewindRealloc, g_rewindFree);
+    SDLTest_AssertCheck(allocated == false && SDL_Libretro_GetRewindEnabled(lr) == false, "Failed rewind allocation disables rewind");
     g_rewindStubSizeCalls = 0;
     SDL_Libretro_RewindCapture(lr);
-    SDL_Libretro_RewindCapture(lr);
-    int retryAllocCalls = g_rewindAllocCalls;
-    SDL_SetMemoryFunctions(g_rewindMalloc, g_rewindCalloc, g_rewindRealloc, g_rewindFree);
-    SDLTest_AssertCheck(retryAllocCalls == 0 && g_rewindStubSizeCalls == 0 && lr->rewindReference == NULL, "Failed rewind allocation is not retried each frame (%d allocations)", retryAllocCalls);
-    SDLTest_AssertCheck(SDL_Libretro_GetRewindEnabled(lr) == true, "Rewind stays enabled after a failed allocation");
-    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true && lr->rewindReference != NULL && !lr->rewindAllocFailed, "Changing the settings retries the allocation");
+    SDLTest_AssertCheck(g_rewindStubSizeCalls == 0 && lr->rewindReference == NULL, "Failed rewind allocation is not retried each frame");
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true && lr->rewindReference != NULL, "Enabling rewind again retries the allocation");
 
     // The state size is only asked of a core with a game loaded.
     SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
