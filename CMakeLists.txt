@@ -27,6 +27,10 @@ option(SDL_LIBRETRO_DOWNLOAD_CORES "Download libretro cores for testing" ${PROJE
 option(SDL_LIBRETRO_PHYSFS "Enable PhysFS-backed zip loading (SDL_libretro_physfs.h)" ${PROJECT_IS_TOP_LEVEL})
 option(SDL_LIBRETRO_MENU "Enable the nuklear_console menu (SDL_libretro_menu.h)" ${PROJECT_IS_TOP_LEVEL})
 option(SDL_LIBRETRO_BUILD_EXAMPLES "Build example applications" ${PROJECT_IS_TOP_LEVEL})
+# The tests load their fake core as a shared library, so they stay off for Emscripten.
+if(EMSCRIPTEN)
+    option(SDL_LIBRETRO_BUILD_TESTS "Build unit tests" OFF)
+endif()
 option(SDL_LIBRETRO_BUILD_TESTS "Build unit tests" ${PROJECT_IS_TOP_LEVEL})
 
 set(SDL_LIBRETRO_CORES_DIR "${PROJECT_BINARY_DIR}/cores" CACHE PATH
@@ -117,6 +121,18 @@ if(SDL_LIBRETRO_BUILD_EXAMPLES)
         else()
             # The app opts into PhysFS in source; turn it back off.
             target_compile_definitions(SDL_libretro_app PRIVATE SDL_LIBRETRO_DISABLE_PHYSFS)
+        endif()
+
+        # The app looks for cores next to its executable. Multi-config
+        # generators (Visual Studio, Xcode) put that in a per-config
+        # directory, so copy the downloaded cores there.
+        get_property(SDL_LIBRETRO_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(SDL_LIBRETRO_DOWNLOAD_CORES AND SDL_LIBRETRO_MULTI_CONFIG AND NOT EMSCRIPTEN)
+            add_custom_command(TARGET SDL_libretro_app POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${SDL_LIBRETRO_CORES_DIR}" "$<TARGET_FILE_DIR:SDL_libretro_app>/cores"
+                COMMENT "Copying libretro cores next to SDL_libretro"
+                VERBATIM)
         endif()
     endif()
 endif()

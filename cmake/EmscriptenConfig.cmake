@@ -26,6 +26,7 @@ set(CMAKE_EXECUTABLE_SUFFIX ".html")
 # Preload the Core Files. DownloadCores only warns when a download fails, so
 # skip any core file that's missing rather than failing the link. Each flag
 # is a SHELL: group so the repeated --preload-file isn't de-duplicated.
+set(SDL_LIBRETRO_PRELOADED_CORES 0)
 foreach(CORE IN LISTS SDL_LIBRETRO_CORES)
     foreach(SDL_LIBRETRO_PRELOAD_FILE
             "${SDL_LIBRETRO_CORES_DIR}/${CORE}_libretro.info"
@@ -33,11 +34,21 @@ foreach(CORE IN LISTS SDL_LIBRETRO_CORES)
         if(EXISTS "${SDL_LIBRETRO_PRELOAD_FILE}")
             target_link_options(SDL_libretro_app PRIVATE
                 "SHELL:--preload-file \"${SDL_LIBRETRO_PRELOAD_FILE}@/cores/\"")
+            if(SDL_LIBRETRO_PRELOAD_FILE MATCHES "\\.wasm$")
+                math(EXPR SDL_LIBRETRO_PRELOADED_CORES "${SDL_LIBRETRO_PRELOADED_CORES} + 1")
+            endif()
         else()
             message(WARNING "Not preloading missing core file: ${SDL_LIBRETRO_PRELOAD_FILE}")
         endif()
     endforeach()
 endforeach()
+
+# One missing core is tolerable, but the web build can't load cores from
+# anywhere else, so an app with none at all is not worth building or publishing.
+if(SDL_LIBRETRO_PRELOADED_CORES EQUAL 0)
+    message(FATAL_ERROR "No libretro core is available to preload into the Emscripten SDL_libretro app: "
+        "every core download failed. Check the network and re-run the configure step.")
+endif()
 
 # The prebuilt cores are SIDE_MODULEs that import libretro-common
 # helpers (file streams, VFS, string/path, etc) from the frontend
