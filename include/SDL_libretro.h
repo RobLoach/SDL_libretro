@@ -307,7 +307,7 @@ bool SDL_Libretro_GetInputDescriptor(const SDL_Libretro* lr, unsigned index, uns
 #define SDL_EVENT_LIBRETRO_SHUTDOWN (SDL_EVENT_LIBRETRO | 0xF06) /**< The core requested shutdown. @see SDL_Libretro_ShouldQuit() */
 #define SDL_EVENT_LIBRETRO_GEOMETRY_CHANGED (SDL_EVENT_LIBRETRO | 0xF07) /**< The video size, aspect ratio, or timing changed mid-game. @see SDL_Libretro_GetSize() */
 #define SDL_EVENT_LIBRETRO_OPTIONS_CHANGED (SDL_EVENT_LIBRETRO | 0xF08) /**< The core options, their values, or their visibility changed; bursts coalesce into one queued event. @see SDL_Libretro_GetOptionCount() */
-#define SDL_EVENT_LIBRETRO_MESSAGE (SDL_EVENT_LIBRETRO | 0xF09) /**< A new on-screen message was queued; data2 is the message text, valid while the message is queued; the event is withdrawn if the message expires or clears before it is polled. @see SDL_Libretro_GetMessage() */
+#define SDL_EVENT_LIBRETRO_MESSAGE (SDL_EVENT_LIBRETRO | 0xF09) /**< A new on-screen message was queued; data2 is the message text, valid while the message is queued; the event is withdrawn if the message expires or clears before it is polled. Expiry is checked by SDL_Libretro_Update() and SDL_Libretro_GetMessageCount(). @see SDL_Libretro_GetMessage() */
 
 // Save States
 
@@ -681,6 +681,7 @@ typedef struct SDL_Libretro_CoreInfo {
 typedef struct SDL_LibretroOsdEntry {
     char* msg;
     Uint64 endTimeMs;
+    Uint64 sequence; /**< Order the message was last set in; higher is newer. */
     unsigned priority;
     enum retro_message_type type;
     int8_t progress;
@@ -941,6 +942,7 @@ struct SDL_Libretro {
     SDL_LibretroOsdEntry* osdQueue;
     int osdQueueCount;
     int osdQueueCapacity;
+    Uint64 osdSequence;
 
     // Virtual File System
     struct retro_vfs_interface vfs_interface;
