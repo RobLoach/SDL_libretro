@@ -136,6 +136,14 @@ static void SDL_Libretro_InitCoreOption(SDL_Libretro* lr, const char* key, const
     ok = ok && SDL_Libretro_CopyOptionValues(values, valuesMax, &copy.values, &copy.valuesCount);
     copy.valuesCapacity = copy.valuesCount;
 
+    // A missing default, or one that isn't a declared value, falls back to the
+    // first value, so the option never holds a value the core didn't declare.
+    if (ok && copy.valuesCount > 0 && !SDL_Libretro_IsOptionValueValid(&copy, copy.defaultValue)) {
+        SDL_free((void*)copy.defaultValue);
+        copy.defaultValue = SDL_strdup(copy.values[0].value);
+        ok = copy.defaultValue != NULL;
+    }
+
     // Pick the value: a re-registered option keeps its current value while
     // it's still valid. Otherwise use the saved value, since cores may register
     // options after the saved core config was loaded (in retro_init() or
@@ -162,6 +170,8 @@ static void SDL_Libretro_InitCoreOption(SDL_Libretro* lr, const char* key, const
 
     if (!reregistered) {
         // The core hasn't read a new option yet, so it isn't flagged as updated.
+        // Nor are the saved values SDL_Libretro_LoadCore() applies before the
+        // core has read any variable.
         copy.visible = true;
         lr->core.options[lr->core.optionCount++] = copy;
         SDL_Libretro_PushOptionsChanged(lr);

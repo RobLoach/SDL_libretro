@@ -868,11 +868,23 @@ static int SDLCALL test_SetVariablesLegacy(void *arg) {
         // Extra spaces after ';' and around the standard single space are tolerated.
         { "leg_bool", "Enable Feature;  enabled|disabled" },
         { "leg_big", big },
+        // Empty values are skipped, rather than ending the list.
+        { "leg_gap", "Gap; a||b" },
+        { "leg_lead", "Lead; |a|b" },
         { NULL, NULL },
     };
     bool ok = SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_VARIABLES, vars);
     SDLTest_AssertCheck(ok == true, "SET_VARIABLES returns true");
-    SDLTest_AssertCheck(SDL_Libretro_GetOptionCount(lr) == 2, "Two legacy options registered");
+    SDLTest_AssertCheck(SDL_Libretro_GetOptionCount(lr) == 4, "Four legacy options registered");
+
+    const SDL_LibretroOption* gap = SDL_Libretro_GetOption(lr, "leg_gap");
+    SDLTest_AssertCheck(gap && gap->valuesCount == 2 && SDL_strcmp(gap->values[0].value, "a") == 0 && SDL_strcmp(gap->values[1].value, "b") == 0,
+        "An empty value in the middle is skipped");
+    const SDL_LibretroOption* lead = SDL_Libretro_GetOption(lr, "leg_lead");
+    SDLTest_AssertCheck(lead && lead->valuesCount == 2 && SDL_strcmp(lead->values[0].value, "a") == 0 && SDL_strcmp(lead->values[1].value, "b") == 0,
+        "A leading empty value is skipped");
+    SDLTest_AssertCheck(lead && SDL_strcmp(lead->value, "a") == 0 && SDL_strcmp(lead->defaultValue, "a") == 0,
+        "The first non-empty value is the default");
 
     const SDL_LibretroOption* b = SDL_Libretro_GetOption(lr, "leg_bool");
     SDLTest_AssertCheck(b && SDL_strcmp(b->desc, "Enable Feature") == 0, "Label parsed, trailing space trimmed");
@@ -893,6 +905,46 @@ static int SDLCALL test_SetVariablesLegacy(void *arg) {
     // Values are validated against the declared list, same as v2 options.
     SDLTest_AssertCheck(SDL_Libretro_SetOptionValue(lr, "leg_bool", "disabled") == true, "Set declared value");
     SDLTest_AssertCheck(SDL_Libretro_SetOptionValue(lr, "leg_bool", "bogus") == false, "Reject undeclared value");
+
+    // A missing default, or one that isn't a declared value, falls back to the first value.
+    static struct retro_core_option_v2_definition defs[4];
+    SDL_zeroa(defs);
+    defs[0].key = "def_null";
+    defs[0].desc = "No default";
+    defs[0].values[0].value = "auto";
+    defs[0].values[1].value = "ntsc";
+    defs[0].values[2].value = "pal";
+    defs[1].key = "def_bad";
+    defs[1].desc = "Mistyped default";
+    defs[1].values[0].value = "low";
+    defs[1].values[1].value = "high";
+    defs[1].default_value = "hihg";
+    defs[2].key = "def_free";
+    defs[2].desc = "No values";
+    struct retro_core_options_v2 opts = { NULL, defs };
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &opts) == true, "SET_CORE_OPTIONS_V2 accepted");
+    struct retro_variable var = { "def_null", NULL };
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+    SDLTest_AssertCheck(var.value && SDL_strcmp(var.value, "auto") == 0, "A NULL default reads back the first value");
+    const SDL_LibretroOption* bad = SDL_Libretro_GetOption(lr, "def_bad");
+    SDLTest_AssertCheck(bad && SDL_strcmp(bad->value, "low") == 0 && SDL_strcmp(bad->defaultValue, "low") == 0,
+        "An undeclared default falls back to the first value");
+    const SDL_LibretroOption* freeform = SDL_Libretro_GetOption(lr, "def_free");
+    SDLTest_AssertCheck(freeform && SDL_strcmp(freeform->value, "") == 0, "An option with no values keeps an empty default");
+    SDLTest_AssertCheck(SDL_Libretro_SetOptionValue(lr, "def_null", "pal") == true, "Set declared value");
+    SDLTest_AssertCheck(SDL_Libretro_ResetOption(lr, "def_null") == true, "ResetOption succeeds");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "def_null"), "auto") == 0, "Reset uses the first value");
+    SDL_Libretro_SetOptionValue(lr, "def_bad", "high");
+    SDL_Libretro_ResetAllOptions(lr);
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "def_bad"), "low") == 0, "Reset all uses the first value");
+
+    // NULL data removes all existing core options, and still reports the call as available.
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, NULL) == true, "SET_CORE_OPTIONS_V2 with NULL data is available");
+    SDLTest_AssertCheck(SDL_Libretro_GetOptionCount(lr) == 0, "SET_CORE_OPTIONS_V2 with NULL data removes the options");
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &opts);
+    SDLTest_AssertCheck(SDL_Libretro_GetOptionCount(lr) == 3, "Options registered again");
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CORE_OPTIONS, NULL) == true, "SET_CORE_OPTIONS with NULL data is available");
+    SDLTest_AssertCheck(SDL_Libretro_GetOptionCount(lr) == 0, "SET_CORE_OPTIONS with NULL data removes the options");
 
     SDL_free(big);
     SDL_Libretro_Destroy(lr);
@@ -1779,6 +1831,7 @@ static int SDLCALL test_LateOptionConfig(void *arg) {
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "test_option_a"), "off") == 0,
         "Early option gets its saved value");
     SDLTest_AssertCheck(SDL_Libretro_GetOption(lr, "test_option_late") == NULL, "Late option not registered yet");
+    SDLTest_AssertCheck(lr->core.optionsDirtyCore == false, "Saved values applied before the core reads its variables aren't an update");
 
     // Drain the dirty state from the core load.
     bool updated = false;

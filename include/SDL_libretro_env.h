@@ -503,6 +503,7 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             struct retro_variable* var = (struct retro_variable*)data;
             const SDL_LibretroOption* o = var->key ? SDL_Libretro_GetOption(lr, var->key) : NULL;
             var->value = o ? o->value : NULL;
+            lr->core.optionsReadByCore = true;
             return true;
         }
 
@@ -556,18 +557,22 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                             values = (struct retro_core_option_value*)SDL_calloc(count + 1, sizeof(*values));
                         }
                         if (values) {
-                            // Version 1 and 2 of the variables API carry no per-value labels, only value strings.
+                            // The legacy (version 0) variables API carries no per-value labels, only value strings.
                             char* tok = opts;
-                            while (tok && *tok) {
+                            while (tok) {
                                 char* nextPipe = SDL_strchr(tok, '|');
                                 if (nextPipe) *nextPipe = '\0';
-                                values[vcount].value = tok;
-                                values[vcount].label = NULL;
-                                vcount++;
+                                // Skip empty values, as in "a||b" or "|a".
+                                if (*tok) {
+                                    values[vcount].value = tok;
+                                    values[vcount].label = NULL;
+                                    vcount++;
+                                }
                                 tok = nextPipe ? nextPipe + 1 : NULL;
                             }
                         }
-                        // The first value is the default (terminate it in place).
+                        // The first value is the default (terminate it in place). When
+                        // it's empty, InitCoreOption falls back to the first declared value.
                         char* firstPipe = SDL_strchr(opts, '|');
                         if (firstPipe) *firstPipe = '\0';
                         defaultVal = opts;
@@ -1057,7 +1062,8 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
         }
 
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS: {
-            if (!data) return true;
+            // NULL data removes all existing core options.
+            if (!data) return SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, NULL);
             const struct retro_core_option_definition* defs = (const struct retro_core_option_definition*)data;
             struct retro_core_option_v2_definition* v2defs = SDL_Libretro_CoreOptionsV1ToV2(defs);
             if (!v2defs) return false;
@@ -1105,14 +1111,14 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
         }
 
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
-            if (!data) return false;
             const struct retro_core_options_v2* opts = (const struct retro_core_options_v2*)data;
 
-            // The definitions replace the whole option set, so no definitions leave no options.
+            // The definitions replace the whole option set, so no definitions leave
+            // no options. NULL data likewise removes all existing core options.
             SDL_LibretroOption* oldOptions;
             unsigned oldCount;
             SDL_Libretro_BeginCoreOptionSet(lr, &oldOptions, &oldCount);
-            if (!opts->definitions) {
+            if (!opts || !opts->definitions) {
                 SDL_Libretro_EndCoreOptionSet(lr, oldOptions, oldCount);
                 return true;
             }
