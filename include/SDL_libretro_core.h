@@ -735,13 +735,20 @@ static void SDL_Libretro_ResetContentState(SDL_Libretro* lr) {
  * out of an archive is named after the archive, like RetroArch does, so two
  * archives holding a file of the same name don't share their save files.
  *
+ * `archiveFile`, when not NULL, says the core is handed the bytes of a file
+ * inside the archive on disk at `namePath`: it's that file's path inside the
+ * archive, and must point into `path`. gameInfoExt then describes the archive
+ * (file_in_archive, archive_path, archive_file, and the archive's directory).
+ * Without it libretro wants gameInfoExt.name to be the content file's own base
+ * name, whatever the content is named for save files.
+ *
  * The caller must have cleared gameInfoExt beforehand and is responsible for
  * gameInfoExt.data / .size / .persistent_data.
  *
  * @returns the raw-case extension (a pointer into contentPath) for
  *          need_fullpath / persistent-data lookups.
  */
-static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char* path, const char* identityPath, const char* namePath) {
+static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char* path, const char* identityPath, const char* namePath, const char* archiveFile) {
     SDL_strlcpy(lr->core.contentPath, path, sizeof(lr->core.contentPath));
     if (!identityPath) identityPath = path;
 
@@ -754,8 +761,8 @@ static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char*
     for (char* c = lr->core.contentExt; *c; c++)
         *c = (char)SDL_tolower((unsigned char)*c);
 
-    // Directory containing the content file.
-    SDL_strlcpy(lr->core.contentDir, identityPath, sizeof(lr->core.contentDir));
+    // Directory containing the content file, or the archive it's in.
+    SDL_strlcpy(lr->core.contentDir, archiveFile ? namePath : identityPath, sizeof(lr->core.contentDir));
     char* base = (char*)SDL_Libretro_GetBaseName(lr->core.contentDir);
     if (base > lr->core.contentDir)
         base[-1] = '\0';
@@ -767,6 +774,16 @@ static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char*
     lr->core.gameInfoExt.dir = lr->core.contentDir;
     lr->core.gameInfoExt.name = lr->core.contentName;
     lr->core.gameInfoExt.ext = lr->core.contentExt;
+    if (archiveFile) {
+        SDL_strlcpy(lr->core.contentArchive, namePath, sizeof(lr->core.contentArchive));
+        lr->core.gameInfoExt.file_in_archive = true;
+        lr->core.gameInfoExt.archive_path = lr->core.contentArchive;
+        lr->core.gameInfoExt.archive_file = lr->core.contentPath + (archiveFile - path);
+    }
+    else if (namePath) {
+        SDL_Libretro_GetFileName(lr->core.contentFileName, sizeof(lr->core.contentFileName), identityPath, false);
+        lr->core.gameInfoExt.name = lr->core.contentFileName;
+    }
 
     return ext;
 }
@@ -949,8 +966,8 @@ static bool SDL_Libretro_FinishGameLoad(SDL_Libretro* lr) {
  * NULL to read them from `gamePath` when the core wants a data buffer). The
  * content identity (name, dir, ext) comes from `identityPath` when it's not
  * NULL, otherwise from `gamePath`; `namePath`, when not NULL, overrides just
- * the name (see SDL_Libretro_SetContentIdentity()). The core must already be
- * loaded.
+ * the name, and `archiveFile` marks content inside an archive on disk (see
+ * SDL_Libretro_SetContentIdentity()). The core must already be loaded.
  */
 /**
  * @internal
@@ -964,7 +981,7 @@ static bool SDL_Libretro_ContentExists(const SDL_Libretro* lr, const char* path)
     return SDL_GetPathInfo(path, NULL);
 }
 
-static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, const char* identityPath, const char* namePath, void* fileData, size_t fileSize) {
+static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, const char* identityPath, const char* namePath, const char* archiveFile, void* fileData, size_t fileSize) {
     // Check what can be checked before unloading anything, so a request that's
     // bound to fail leaves the running game alone.
 
@@ -1001,7 +1018,7 @@ static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, 
     SDL_memset(&lr->core.gameInfoExt, 0, sizeof(lr->core.gameInfoExt));
 
     if (gamePath) {
-        const char* ext = SDL_Libretro_SetContentIdentity(lr, gamePath, identityPath, namePath);
+        const char* ext = SDL_Libretro_SetContentIdentity(lr, gamePath, identityPath, namePath, archiveFile);
 
         bool needFullpath = SDL_Libretro_ContentNeedsFullpath(lr, ext);
         persistData = SDL_Libretro_ContentPersistData(lr, ext);
@@ -1070,7 +1087,7 @@ static bool SDL_Libretro_LoadGameFile(SDL_Libretro* lr, const char* gamePath) {
         return false;
     }
 
-    return SDL_Libretro_LoadGameCommon(lr, gamePath, NULL, NULL, NULL, 0);
+    return SDL_Libretro_LoadGameCommon(lr, gamePath, NULL, NULL, NULL, NULL, 0);
 }
 
 /**
@@ -1260,7 +1277,7 @@ bool SDL_Libretro_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const char* p
         size_t fileSize = 0;
         void* fileData = SDL_LoadFile_IO(src, &fileSize, closeio);
         if (!fileData) return false;
-        return SDL_Libretro_LoadGameCommon(lr, path, NULL, NULL, fileData, fileSize);
+        return SDL_Libretro_LoadGameCommon(lr, path, NULL, NULL, NULL, fileData, fileSize);
     }
 
     // The core wants a real file: spill the stream to the temp directory and
@@ -1273,7 +1290,7 @@ bool SDL_Libretro_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const char* p
 
     // The temp path is recorded only after the load, so the UnloadGame inside
     // SDL_Libretro_LoadGameCommon() doesn't remove the file it's about to use.
-    bool result = SDL_Libretro_LoadGameCommon(lr, tempPath, path, NULL, NULL, 0);
+    bool result = SDL_Libretro_LoadGameCommon(lr, tempPath, path, NULL, NULL, NULL, 0);
     if (result) {
         SDL_strlcpy(lr->core.contentTempPath, tempPath, sizeof(lr->core.contentTempPath));
     }
@@ -1381,7 +1398,7 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
     // GET_GAME_INFO_EXT is valid while loading the game.
     SDL_memset(&lr->core.gameInfoExt, 0, sizeof(lr->core.gameInfoExt));
     if (paths[0]) {
-        SDL_Libretro_SetContentIdentity(lr, paths[0], NULL, NULL);
+        SDL_Libretro_SetContentIdentity(lr, paths[0], NULL, NULL, NULL);
         lr->core.gameInfoExt.data = gameInfos[0].data;
         lr->core.gameInfoExt.size = gameInfos[0].size;
         lr->core.gameInfoExt.persistent_data = false;

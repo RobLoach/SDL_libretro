@@ -556,7 +556,7 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
     if (needFullpath && lr->core.usedVFS) {
         // VFS-aware full-path core: pass the virtual path; the PhysFS-backed
         // VFS serves it straight out of the mount.
-        result = SDL_Libretro_LoadGameCommon(lr, virtualPath, NULL, gamePath, NULL, 0);
+        result = SDL_Libretro_LoadGameCommon(lr, virtualPath, NULL, gamePath, NULL, NULL, 0);
         if (!result) {
             // A core may ask for the VFS and still open some files itself.
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Loading '%s' through the VFS failed (%s); retrying with the archive extracted", virtualPath, SDL_GetError());
@@ -571,7 +571,7 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
         if (result) {
             char path[SDL_LIBRETRO_MAX_PATH];
             SDL_snprintf(path, sizeof(path), "%s%s", dir, virtualPath + SDL_strlen(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/"));
-            result = SDL_Libretro_LoadGameCommon(lr, path, NULL, gamePath, NULL, 0);
+            result = SDL_Libretro_LoadGameCommon(lr, path, NULL, gamePath, NULL, NULL, 0);
             if (result) {
                 SDL_strlcpy(lr->core.contentTempDir, dir, sizeof(lr->core.contentTempDir));
             }
@@ -581,10 +581,12 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
         }
     }
     else if (!needFullpath) {
-        // Byte-oriented cores get the content bytes.
+        // Byte-oriented cores get the content bytes, and, unless the archive
+        // came from a stream, where it is and which file in it they are.
+        const char* archiveFile = data ? NULL : virtualPath + SDL_strlen(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/");
         size_t contentSize = 0;
         void* content = SDL_LoadFile_IO(SDL_PhysFS_IOFromFile(virtualPath), &contentSize, true);
-        result = content != NULL && SDL_Libretro_LoadGameCommon(lr, virtualPath, NULL, gamePath, content, contentSize);
+        result = content != NULL && SDL_Libretro_LoadGameCommon(lr, virtualPath, NULL, gamePath, archiveFile, content, contentSize);
     }
 
     if (!result) {
@@ -609,6 +611,10 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
  * The content is named after the archive, not the file inside it, so the save
  * files (see SDL_Libretro_GetSavePath()) of two archives that hold a file of
  * the same name stay apart. The content extension is still the inner file's.
+ * RETRO_ENVIRONMENT_GET_GAME_INFO_EXT follows libretro.h: a byte-oriented core
+ * sees file_in_archive with the archive's path, directory and name, and the
+ * file's path inside it; a full-path core, and any core when the archive came
+ * from a stream, sees the content file's own name and directory.
  * SRAM and menu save states left under the inner file's name still load when
  * the archive has none of its own.
  *
