@@ -113,8 +113,15 @@ if(SDL_LIBRETRO_BUILD_EXAMPLES)
         # The app looks for cores next to its executable. The generator
         # expression keeps multi-config generators (Visual Studio, Xcode)
         # from adding a per-config directory, which has no cores in it.
+        # Their configs then share that directory, so every config but
+        # Release gets its own name rather than overwriting the others.
+        set(SDL_LIBRETRO_APP_NAME SDL_libretro)
+        get_property(SDL_LIBRETRO_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(SDL_LIBRETRO_MULTI_CONFIG)
+            string(APPEND SDL_LIBRETRO_APP_NAME "$<$<NOT:$<CONFIG:Release>>:_$<CONFIG>>")
+        endif()
         set_target_properties(SDL_libretro_app PROPERTIES
-            OUTPUT_NAME SDL_libretro
+            OUTPUT_NAME "${SDL_LIBRETRO_APP_NAME}"
             RUNTIME_OUTPUT_DIRECTORY "$<1:${PROJECT_BINARY_DIR}>")
         target_link_libraries(SDL_libretro_app PRIVATE SDL_libretro SDL_libretro_menu)
         if(SDL_LIBRETRO_PHYSFS)
