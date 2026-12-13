@@ -793,7 +793,7 @@ static bool SDL_Libretro_GetTempDirectory(SDL_Libretro* lr, char* dir, size_t di
         SDL_snprintf(dir, dirSize, "%stmp/", base ? base : "./");
     }
     if (!SDL_CreateDirectory(dir)) {
-        return SDL_SetError("[SDL_Libretro] Failed to create temp directory '%s': %s", dir, SDL_GetError());
+        return SDL_Libretro_SetErrorWithCause("[SDL_Libretro] Failed to create temp directory '%s'", dir);
     }
     return true;
 }
