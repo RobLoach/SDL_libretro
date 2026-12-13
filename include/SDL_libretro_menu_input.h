@@ -217,6 +217,52 @@ SDL_COMPILE_TIME_ASSERT(SDL_Libretro_MenuHotkeyInfo, SDL_arraysize(SDL_Libretro_
 
 /**
  * @internal
+ * Whether a hotkey exists on this platform. The web build has nothing to quit
+ * to, so like the Quit menu entry, its Quit hotkey is left out.
+ */
+static bool SDL_Libretro_MenuHotkeyAvailable(int hotkey) {
+#ifdef __EMSCRIPTEN__
+    return hotkey != SDL_LIBRETRO_MENU_HOTKEY_QUIT;
+#else
+    (void)hotkey;
+    return true;
+#endif
+}
+
+/**
+ * @internal
+ * Ask the application to quit, for the Quit menu entry and hotkey.
+ */
+static void SDL_Libretro_MenuRequestQuit(void) {
+    SDL_Event quit;
+    SDL_zero(quit);
+    quit.type = SDL_EVENT_QUIT;
+    quit.quit.timestamp = SDL_GetTicksNS();
+    SDL_PushEvent(&quit);
+}
+
+/**
+ * @internal
+ * Whether the menu itself uses a key to move around, confirm or go back. The
+ * Menu hotkey stays live while the menu is open, so it can't take these.
+ */
+static bool SDL_Libretro_MenuIsNavigationKey(SDL_Keycode key) {
+    switch (key) {
+        case SDLK_UP:
+        case SDLK_DOWN:
+        case SDLK_LEFT:
+        case SDLK_RIGHT:
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER:
+        case SDLK_ESCAPE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/**
+ * @internal
  * A key as hotkeys compare it: letters lower case, so Shift doesn't matter.
  */
 static SDL_Keycode SDL_Libretro_MenuNormalizeKey(SDL_Keycode key) {
@@ -295,7 +341,8 @@ static void SDL_Libretro_MenuSyncHotkeyBinds(SDL_LibretroMenu* menu) {
  * Bind a key (isKey) or gamepad button to a hotkey, or unbind it with
  * SDLK_UNKNOWN or NK_GAMEPAD_BUTTON_INVALID. Any other hotkey on the same key
  * or button is unbound, like raylib-libretro's LibretroMenuHotkeyChanged(),
- * with a message in the menu when notify is set. A change that would leave
+ * with a message in the menu when notify is set and that leaves the other
+ * hotkey with no binding at all. A change that would leave
  * the Menu hotkey with neither a key nor a button is refused, so the menu
  * stays reachable.
  *
@@ -339,7 +386,8 @@ static bool SDL_Libretro_MenuAssignHotkey(SDL_LibretroMenu* menu, SDL_LibretroMe
         else {
             binds[i].gamepad = NK_GAMEPAD_BUTTON_INVALID;
         }
-        if (notify) {
+        // Only a hotkey left with neither a key nor a button is unbound.
+        if (notify && binds[i].key == SDLK_UNKNOWN && binds[i].gamepad == NK_GAMEPAD_BUTTON_INVALID) {
             char message[64];
             SDL_snprintf(message, sizeof(message), "%s has been unbound", SDL_Libretro_MenuHotkeyInfo[i].name);
             nk_console_show_message(menu->console, message);
@@ -360,13 +408,24 @@ static bool SDL_Libretro_MenuAssignHotkey(SDL_LibretroMenu* menu, SDL_LibretroMe
 /**
  * @internal
  * Apply a hotkey's captured key. An empty capture (a timed-out prompt)
- * unbinds it; a key without an SDL equivalent reverts.
+ * unbinds it; a key without an SDL equivalent reverts, and so does a key the
+ * menu navigates with when it's captured for the Menu hotkey.
+ *
+ * A character key is captured while it's still down, so the key is noted for
+ * SDL_Libretro_HandleMenuEvent() to keep its release from running the hotkey
+ * it was just bound to.
  */
 static void SDL_Libretro_MenuHotkeyKeyChanged(nk_console* widget, void* user_data) {
     (void)widget;
     SDL_LibretroMenuHotkeyBind* bind = (SDL_LibretroMenuHotkeyBind*)user_data;
     SDL_Keycode key = SDL_Libretro_MenuKeycodeFromRune(bind->rune);
     if (key == SDLK_UNKNOWN && bind->rune != NK_CONSOLE_KEY_NONE) {
+        SDL_Libretro_MenuSyncHotkeyBinds(bind->menu);
+        return;
+    }
+    bind->menu->capturedKey = key;
+    if (bind->hotkey == SDL_LIBRETRO_MENU_HOTKEY_MENU && SDL_Libretro_MenuIsNavigationKey(key)) {
+        nk_console_show_message(bind->menu->console, "The menu uses that key to navigate");
         SDL_Libretro_MenuSyncHotkeyBinds(bind->menu);
         return;
     }
@@ -453,18 +512,78 @@ static SDL_LibretroMenuHotkey SDL_Libretro_MenuFindHotkey(const SDL_LibretroMenu
 
 /**
  * @internal
+ * How long the Save State, Load State and Screenshot hotkeys show their
+ * result on screen, in seconds.
+ */
+#define SDL_LIBRETRO_MENU_HOTKEY_MESSAGE_SECONDS 3.0
+
+/**
+ * @internal
+ * Build the Screenshot hotkey's destination, a file that doesn't exist yet:
+ * "<saveDirectory>/<contentName>-<YYYYMMDD>-<HHMMSS>.png", with "-<n>" added
+ * when that second already has one. "screenshot" stands in for the content
+ * name when a core runs without content.
+ *
+ * @returns true when dst holds the path.
+ */
+static bool SDL_Libretro_MenuScreenshotPath(const SDL_Libretro* lr, char* dst, size_t dstSize) {
+    char base[SDL_LIBRETRO_MAX_PATH];
+    if (SDL_Libretro_GetSavePath(lr, NULL, base, sizeof(base)) == 0) {
+        SDL_snprintf(base, sizeof(base), "%s%sscreenshot", lr->saveDirectory, lr->saveDirectory[0] != '\0' ? "/" : "");
+    }
+    SDL_Time now = 0;
+    SDL_DateTime date;
+    SDL_zero(date);
+    if (SDL_GetCurrentTime(&now)) {
+        SDL_TimeToDateTime(now, &date, true);
+    }
+    for (int i = 0; i < 1000; i++) {
+        char number[8] = "";
+        if (i > 0) {
+            SDL_snprintf(number, sizeof(number), "-%d", i);
+        }
+        int length = SDL_snprintf(dst, dstSize, "%s-%04d%02d%02d-%02d%02d%02d%s.png", base, date.year, date.month, date.day, date.hour, date.minute, date.second, number);
+        if (length < 0 || (size_t)length >= dstSize) {
+            return SDL_SetError("The screenshot path is too long");
+        }
+        if (!SDL_GetPathInfo(dst, NULL)) {
+            return true;
+        }
+    }
+    return SDL_SetError("Too many screenshots this second");
+}
+
+/**
+ * @internal
+ * Toggle the menu for the Menu hotkey. With nothing to resume the menu stays
+ * open, as with Resume: SDL_Libretro_UpdateMenu() would only reopen it.
+ */
+static void SDL_Libretro_MenuHotkeyToggle(SDL_LibretroMenu* menu) {
+    if (menu->open && !SDL_Libretro_IsGameReady(menu->lr)) {
+        return;
+    }
+    SDL_Libretro_ToggleMenu(menu);
+}
+
+/**
+ * @internal
  * Run a hotkey on its press or release. Fast Forward, Slow Motion and Rewind
- * set the speed while held; the rest act on release.
+ * set the speed while held; the rest act on release. Save State, Load State
+ * and Screenshot report their result with SDL_Libretro_SetMessage().
  */
 static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuHotkey hotkey, bool pressed) {
     SDL_Libretro* lr = menu->lr;
+    if (!SDL_Libretro_MenuHotkeyAvailable((int)hotkey)) {
+        return;
+    }
     float heldSpeed = 0.0f;
     switch (hotkey) {
         case SDL_LIBRETRO_MENU_HOTKEY_FAST_FORWARD: heldSpeed = 2.0f; break;
         case SDL_LIBRETRO_MENU_HOTKEY_SLOW_MOTION: heldSpeed = 0.5f; break;
         case SDL_LIBRETRO_MENU_HOTKEY_REWIND:
             // Without rewind, a negative speed would clamp to 0 and pause.
-            if (!SDL_Libretro_GetRewindEnabled(lr)) return;
+            // A release still ends a hold from before rewind was turned off.
+            if (pressed && !SDL_Libretro_GetRewindEnabled(lr)) return;
             heldSpeed = -1.0f;
             break;
         default: break;
@@ -487,23 +606,27 @@ static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuH
         return;
     }
 
-    char savePath[SDL_LIBRETRO_MAX_PATH];
+    // The hotkeys run with the menu closed, so results show as on-screen
+    // messages rather than in the menu.
+    char path[SDL_LIBRETRO_MAX_PATH];
     switch (hotkey) {
         case SDL_LIBRETRO_MENU_HOTKEY_MENU:
-            SDL_Libretro_ToggleMenu(menu);
+            SDL_Libretro_MenuHotkeyToggle(menu);
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_SAVE_STATE:
-            if (SDL_Libretro_GetSavePath(lr, ".state", savePath, sizeof(savePath)) > 0) {
-                SDL_Libretro_SaveState(lr, savePath);
-            }
+            SDL_Libretro_SetMessage(lr, SDL_Libretro_MenuStateFile(menu, true) ? "State saved" : "Save State failed", SDL_LIBRETRO_MENU_HOTKEY_MESSAGE_SECONDS);
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_LOAD_STATE:
-            if (SDL_Libretro_GetSaveLoadPath(lr, ".state", savePath, sizeof(savePath)) > 0) {
-                SDL_Libretro_LoadState(lr, savePath);
-            }
+            SDL_Libretro_SetMessage(lr, SDL_Libretro_MenuStateFile(menu, false) ? "State loaded" : "Load State failed", SDL_LIBRETRO_MENU_HOTKEY_MESSAGE_SECONDS);
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_SCREENSHOT:
-            SDL_Libretro_SaveScreenshot(lr, NULL);
+            if (SDL_Libretro_MenuScreenshotPath(lr, path, sizeof(path)) && SDL_Libretro_SaveScreenshot(lr, path)) {
+                SDL_Libretro_SetMessage(lr, "Screenshot saved", SDL_LIBRETRO_MENU_HOTKEY_MESSAGE_SECONDS);
+            }
+            else {
+                SDL_Log("Failed to save screenshot: %s", SDL_GetError());
+                SDL_Libretro_SetMessage(lr, "Screenshot failed", SDL_LIBRETRO_MENU_HOTKEY_MESSAGE_SECONDS);
+            }
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_VOLUME_UP:
             SDL_Libretro_MenuStepVolume(menu, 0.1f);
@@ -522,14 +645,9 @@ static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuH
         case SDL_LIBRETRO_MENU_HOTKEY_RESET:
             SDL_Libretro_Reset(lr);
             break;
-        case SDL_LIBRETRO_MENU_HOTKEY_QUIT: {
-            SDL_Event quit;
-            SDL_zero(quit);
-            quit.type = SDL_EVENT_QUIT;
-            quit.quit.timestamp = SDL_GetTicksNS();
-            SDL_PushEvent(&quit);
+        case SDL_LIBRETRO_MENU_HOTKEY_QUIT:
+            SDL_Libretro_MenuRequestQuit();
             break;
-        }
         default:
             break;
     }
@@ -553,6 +671,9 @@ static void SDL_Libretro_MenuBuildHotkeys(SDL_LibretroMenu* menu, nk_console* pa
     nk_console* keyboard = SDL_Libretro_MenuAddSubmenu(page, "Keyboard", NK_SYMBOL_TRIANGLE_RIGHT);
     nk_console_set_tooltip(keyboard, "Keyboard keys for frontend actions");
     for (int i = 0; i < SDL_LIBRETRO_MENU_HOTKEY_COUNT; i++) {
+        if (!SDL_Libretro_MenuHotkeyAvailable(i)) {
+            continue;
+        }
         nk_console_set_tooltip(
             SDL_Libretro_MenuOnChanged(nk_console_input_key(keyboard, SDL_Libretro_MenuHotkeyInfo[i].name, &menu->hotkeys[i].rune), &SDL_Libretro_MenuHotkeyKeyChanged, &menu->hotkeys[i]),
             "Let the prompt time out to unbind it");
@@ -562,6 +683,9 @@ static void SDL_Libretro_MenuBuildHotkeys(SDL_LibretroMenu* menu, nk_console* pa
     nk_console* gamepad = SDL_Libretro_MenuAddSubmenu(page, "Gamepad", NK_SYMBOL_TRIANGLE_RIGHT);
     nk_console_set_tooltip(gamepad, "Gamepad buttons for frontend actions; they press the retro controller's buttons too");
     for (int i = 0; i < SDL_LIBRETRO_MENU_HOTKEY_COUNT; i++) {
+        if (!SDL_Libretro_MenuHotkeyAvailable(i)) {
+            continue;
+        }
         nk_console_set_tooltip(
             SDL_Libretro_MenuOnChanged(nk_console_input_gamepad(gamepad, SDL_Libretro_MenuHotkeyInfo[i].name, -1, NULL, &menu->hotkeys[i].captured), &SDL_Libretro_MenuHotkeyButtonChanged, &menu->hotkeys[i]),
             "Let the prompt time out to unbind it");
@@ -578,7 +702,9 @@ static void SDL_Libretro_MenuBuildHotkeys(SDL_LibretroMenu* menu, nk_console* pa
  * @internal
  * Restore the hotkey bindings from the config: hotkey_<id> holds the key
  * name and hotkey_<id>_gamepad the gamepad button name, empty when unbound.
- * Unreadable names keep the default.
+ * Unreadable names keep the default. A key or button listed for several
+ * hotkeys stays with the first of them in SDL_LibretroMenuHotkey order, the
+ * one it ran before, and the others are unbound, so no two hotkeys share one.
  */
 static void SDL_Libretro_MenuLoadHotkeys(SDL_LibretroMenu* menu) {
     SDL_ini* ini = menu->lr->ini;
@@ -604,6 +730,18 @@ static void SDL_Libretro_MenuLoadHotkeys(SDL_LibretroMenu* menu) {
             enum nk_gamepad_button button = SDL_Libretro_MenuNkButtonFromSDL(SDL_GetGamepadButtonFromString(value));
             if (value[0] == '\0' || button != NK_GAMEPAD_BUTTON_INVALID) {
                 bind->gamepad = button;
+            }
+        }
+    }
+    // A hand-edited config can't put two hotkeys on one key or button. The
+    // Menu hotkey comes first, so it never loses a binding here.
+    for (int i = 0; i < SDL_LIBRETRO_MENU_HOTKEY_COUNT; i++) {
+        for (int j = i + 1; j < SDL_LIBRETRO_MENU_HOTKEY_COUNT; j++) {
+            if (menu->hotkeys[i].key != SDLK_UNKNOWN && menu->hotkeys[j].key == menu->hotkeys[i].key) {
+                menu->hotkeys[j].key = SDLK_UNKNOWN;
+            }
+            if (menu->hotkeys[i].gamepad != NK_GAMEPAD_BUTTON_INVALID && menu->hotkeys[j].gamepad == menu->hotkeys[i].gamepad) {
+                menu->hotkeys[j].gamepad = NK_GAMEPAD_BUTTON_INVALID;
             }
         }
     }
