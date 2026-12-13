@@ -581,21 +581,6 @@ void SDL_Libretro_MenuLoadGame(SDL_LibretroMenu* menu, const char* path) {
 
 /**
  * @internal
- * Switch the visible menu level, safe to call between frames where
- * nk_console_set_active_parent() would assert.
- */
-static void SDL_Libretro_MenuSetActiveParent(SDL_LibretroMenu* menu, nk_console* parent) {
-    if (menu->ctx->current != NULL) {
-        nk_console_set_active_parent(parent);
-        return;
-    }
-    // SDL_Libretro_UpdateMenu() resets the scroll for the new page.
-    nk_console_top_data* data = (nk_console_top_data*)menu->console->data;
-    data->active_parent = parent;
-}
-
-/**
- * @internal
  */
 static void SDL_Libretro_MenuSaveStateClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
@@ -851,7 +836,7 @@ static void SDL_Libretro_MenuCoreChoiceClicked(SDL_LibretroMenu* menu, void* use
     }
     if (SDL_Libretro_MenuLoadGameNow(menu, menu->pendingGamePath)) {
         // Leave the picker so the next open starts at the top level.
-        SDL_Libretro_MenuSetActiveParent(menu, menu->console);
+        nk_console_set_active_parent(menu->console);
         menu->pendingGamePath[0] = '\0';
     }
 }
@@ -878,7 +863,7 @@ static void SDL_Libretro_MenuBuildCorePicker(SDL_LibretroMenu* menu) {
     // Backing out cancels and returns to the top level.
     SDL_Libretro_MenuAddBackButton(menu->corePickerButton);
 
-    SDL_Libretro_MenuSetActiveParent(menu, menu->corePickerButton);
+    nk_console_set_active_parent(menu->corePickerButton);
 }
 
 /**

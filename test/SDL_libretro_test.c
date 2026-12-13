@@ -5602,13 +5602,13 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(test_MenuIsSubmenuPage(menu->hotkeysKeyboardButton) &&
             cvector_size(menu->hotkeysKeyboardButton->children) == (size_t)SDL_LIBRETRO_MENU_HOTKEY_COUNT + 1,
             "The Hot Keys Keyboard page lists a capture per hotkey before Back");
-        SDL_Libretro_MenuSetActiveParent(menu, menu->hotkeysKeyboardButton->children[0]);
+        nk_console_set_active_parent(menu->hotkeysKeyboardButton->children[0]);
         SDL_zero(event);
         event.type = SDL_EVENT_KEY_UP;
         event.key.key = SDLK_F1;
         SDL_Libretro_HandleMenuEvent(menu, &event);
         SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "The Menu hotkey doesn't close the menu while capturing");
-        SDL_Libretro_MenuSetActiveParent(menu, menu->console);
+        nk_console_set_active_parent(menu->console);
         SDL_Libretro_SetMenuOpen(menu, false);
         SDL_Libretro_MenuResetHotkeys(menu);
         SDL_Libretro_MenuSyncHotkeyBinds(menu);
@@ -5723,7 +5723,7 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_SyncWindow(window);
         menuWindow = nk_window_find(menu->ctx, SDL_LIBRETRO_MENU_WINDOW_TITLE);
         nk_console* aboutBack = menu->aboutButton->children[cvector_size(menu->aboutButton->children) - 1];
-        SDL_Libretro_MenuSetActiveParent(menu, menu->aboutButton);
+        nk_console_set_active_parent(menu->aboutButton);
         nk_console_set_active_widget(aboutBack);
         ((nk_console_top_data*)menu->console->data)->scroll_to_widget = aboutBack;
         for (int i = 0; i < 2; i++) {
