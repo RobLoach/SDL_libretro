@@ -3063,11 +3063,11 @@ static int SDLCALL test_PhysFSPickPriority(void *arg) {
 #endif
 
 #ifdef TEST_JUNK_ZIP_PATH
-    // test_junk.zip holds "__MACOSX/._zelda.txt", ".hidden.txt" and
-    // "AAA/nested.txt", which all sort before the "zelda.txt" in its root.
+    // test_junk.zip holds "__MACOSX/._zelda.txt" and "._zelda.txt", which both
+    // sort before the "zelda.txt" beside them.
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_JUNK_ZIP_PATH) == true, "PhysFS_LoadGame succeeds with the junk zip");
     sram = (const char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &sramSize);
-    SDLTest_AssertCheck(sram != NULL && sramSize >= 9 && SDL_memcmp(sram, "ROOT PICK", 9) == 0, "Root content beats macOS clutter, hidden and nested files, got '%.17s'", sram ? sram : "");
+    SDLTest_AssertCheck(sram != NULL && sramSize >= 9 && SDL_memcmp(sram, "ROOT PICK", 9) == 0, "Content beats the macOS clutter, got '%.16s'", sram ? sram : "");
 #endif
 
     // test_disc.zip holds "data.txt" and "disc.cue"; the core supports "cue",
@@ -3226,32 +3226,22 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     SDLTest_AssertCheck(lr->core.usedVFS == false, "Core has not requested the VFS before load");
     SDLTest_AssertCheck(SDL_GetPathInfo(saveDir, NULL) == true, "LoadCore created the default save directory");
 
-    // A directory already sitting at the extraction's natural name must survive
-    // the load/unload cycle untouched. Clear any leftover from a crashed prior
-    // run first so the uniquified name is deterministic.
-    // Extractions go in "tmp/extracted". Its leftovers are cleared by the
-    // first extraction; mark that done, so the directory made here survives.
-    char tmpDir[1024], keepDir[1024], keepPath[1024], uniqueDir[1024], extractedPath[1024];
-    SDL_snprintf(tmpDir, sizeof(tmpDir), "%s/tmp", saveDir);
-    SDL_CreateDirectory(tmpDir);
-    char spillPath[1024];
-    SDL_snprintf(spillPath, sizeof(spillPath), "%s/spilled.bin", tmpDir);
-    SDLTest_AssertCheck(SDL_SaveFile(spillPath, "SPILL", 5) == true, "File created in the temp directory");
-    SDL_strlcat(tmpDir, "/extracted", sizeof(tmpDir));
-    SDL_Libretro_PhysFS_extractedCleaned = true;
-    SDL_snprintf(keepDir, sizeof(keepDir), "%s/test_fullpath", tmpDir);
-    SDL_snprintf(keepPath, sizeof(keepPath), "%s/keep.txt", keepDir);
-    SDL_snprintf(uniqueDir, sizeof(uniqueDir), "%s/test_fullpath-1/", tmpDir);
-    SDL_snprintf(extractedPath, sizeof(extractedPath), "%sgame.vfs", uniqueDir);
-    SDL_Libretro_RemoveTree(uniqueDir);
-    SDL_CreateDirectory(keepDir);
-    SDLTest_AssertCheck(SDL_SaveFile(keepPath, "KEEP", 4) == true, "Pre-existing 'test_fullpath' directory created");
+    // A directory already sitting at the extraction's name was left behind by
+    // a run that didn't unload its game: it's replaced, not extracted beside.
+    char staleDir[1024], stalePath[1024], extractDir[1024], extractedPath[1024];
+    SDL_snprintf(staleDir, sizeof(staleDir), "%s/tmp/test_fullpath/stale", saveDir);
+    SDL_snprintf(stalePath, sizeof(stalePath), "%s/stale.txt", staleDir);
+    SDL_snprintf(extractDir, sizeof(extractDir), "%s/tmp/test_fullpath/", saveDir);
+    SDL_snprintf(extractedPath, sizeof(extractedPath), "%sgame.vfs", extractDir);
+    SDL_CreateDirectory(staleDir);
+    SDLTest_AssertCheck(SDL_SaveFile(stalePath, "STALE", 5) == true, "Leftover 'test_fullpath' directory created");
 
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true,
         "PhysFS_LoadGame succeeds for a full-path core that doesn't use the VFS");
     SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "Game ready after extraction load");
-    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempDir, uniqueDir) == 0,
-        "Extraction avoided the pre-existing directory: %s", lr->core.contentTempDir);
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempDir, extractDir) == 0,
+        "Extraction reused the leftover directory: %s", lr->core.contentTempDir);
+    SDLTest_AssertCheck(SDL_GetPathInfo(staleDir, NULL) == false, "Leftover files were removed");
     SDLTest_AssertCheck(SDL_GetPathInfo(extractedPath, NULL) == true, "Content was extracted to a real file, not served virtually");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "test_fullpath") == 0,
         "Game name is the archive's, got '%s'", SDL_Libretro_GetGameName(lr));
@@ -3270,29 +3260,7 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     SDL_free(expected);
 
     SDL_Libretro_UnloadGame(lr);
-    SDLTest_AssertCheck(SDL_GetPathInfo(uniqueDir, NULL) == false, "Extracted archive removed on unload");
-
-    size_t keepSize = 0;
-    char* keep = (char*)SDL_LoadFile(keepPath, &keepSize);
-    SDLTest_AssertCheck(keep != NULL && keepSize == 4 && SDL_memcmp(keep, "KEEP", 4) == 0,
-        "Pre-existing directory untouched");
-    SDL_free(keep);
-
-    // The first extraction of a run clears what a crashed run left behind,
-    // and nothing else in the temp directory.
-    SDL_Libretro_PhysFS_extractedCleaned = false;
-    SDL_snprintf(keepDir, sizeof(keepDir), "%s/leftover", tmpDir);
-    SDL_snprintf(keepPath, sizeof(keepPath), "%s/sub/game.vfs", keepDir);
-    SDL_snprintf(uniqueDir, sizeof(uniqueDir), "%s/sub", keepDir);
-    SDL_CreateDirectory(uniqueDir);
-    SDLTest_AssertCheck(SDL_SaveFile(keepPath, "LEFT", 4) == true, "Leftover extraction created");
-    SDL_Libretro_LoadCore(lr, TEST_CORE_NOVFS_PATH);
-    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds with a leftover extraction around");
-    SDLTest_AssertCheck(SDL_GetPathInfo(keepDir, NULL) == false, "Leftover extraction removed");
-    SDLTest_AssertCheck(SDL_GetPathInfo(lr->core.contentTempDir, NULL) == true, "The new extraction is in place");
-    SDLTest_AssertCheck(SDL_GetPathInfo(spillPath, NULL) == true, "Other temp files are left alone");
-    SDL_Libretro_UnloadGame(lr);
-    SDL_RemovePath(spillPath);
+    SDLTest_AssertCheck(SDL_GetPathInfo(extractDir, NULL) == false, "Extracted archive removed on unload");
 
 #ifdef TEST_SIBLINGS_ZIP_PATH
     // Content that refers to other files in the archive finds them, like a

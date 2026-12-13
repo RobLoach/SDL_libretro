@@ -170,24 +170,20 @@ static struct retro_vfs_dir_handle* SDL_Libretro_PhysFS_VFS_Opendir(const char* 
  */
 static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
     if (!lr || lr->physfsMountSource[0] == '\0') return;
-    if (PHYSFS_isInit() && PHYSFS_unmount(lr->physfsMountSource) == 0) {
-        PHYSFS_ErrorCode code = PHYSFS_getLastErrorCode();
-        if (code != PHYSFS_ERR_NOT_MOUNTED) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to unmount '%s': %s", lr->physfsMountSource, PHYSFS_getErrorByCode(code));
-            return;
-        }
+    if (PHYSFS_isInit() && !PHYSFS_unmount(lr->physfsMountSource) && PHYSFS_getLastErrorCode() == PHYSFS_ERR_FILES_STILL_OPEN) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to unmount '%s': it still has files open", lr->physfsMountSource);
+        return;
     }
     lr->physfsMountSource[0] = '\0';
 }
 
 /**
  * @internal
- * How many contexts have PhysFS ready, and whether PhysFS was initialized
- * here rather than by the application. PhysFS is global, so it's only shut
- * down by the last context, and only when it was initialized here.
+ * How many contexts share a PhysFS that was initialized here; it's shut down
+ * with the last of them. PhysFS is global, so one the application initialized
+ * is used as it is and never counted.
  */
 static int SDL_Libretro_PhysFS_users = 0;
-static bool SDL_Libretro_PhysFS_owned = false;
 
 /**
  * Initialize PhysFS and route the libretro VFS through it.
@@ -213,17 +209,12 @@ bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
     if (!lr) return false;
 
     if (!lr->physfsReady) {
-        if (!PHYSFS_isInit()) {
-            if (!SDL_PhysFS_Init(NULL)) {
+        if (SDL_Libretro_PhysFS_users > 0 || !PHYSFS_isInit()) {
+            if (SDL_Libretro_PhysFS_users == 0 && !SDL_PhysFS_Init(NULL)) {
                 return false;
             }
-            SDL_Libretro_PhysFS_owned = true;
+            SDL_Libretro_PhysFS_users++;
         }
-        else if (SDL_Libretro_PhysFS_users == 0) {
-            // The application's PhysFS: use it, but leave it running on quit.
-            SDL_Libretro_PhysFS_owned = false;
-        }
-        SDL_Libretro_PhysFS_users++;
         lr->physfsReady = true;
     }
 
@@ -257,12 +248,8 @@ void SDL_Libretro_PhysFS_Quit(SDL_Libretro* lr) {
     SDL_Libretro_SetVFS(lr, NULL);
     if (lr->physfsReady) {
         lr->physfsReady = false;
-        if (--SDL_Libretro_PhysFS_users <= 0) {
-            SDL_Libretro_PhysFS_users = 0;
-            if (SDL_Libretro_PhysFS_owned && PHYSFS_isInit()) {
-                SDL_PhysFS_Quit();
-            }
-            SDL_Libretro_PhysFS_owned = false;
+        if (SDL_Libretro_PhysFS_users > 0 && --SDL_Libretro_PhysFS_users == 0) {
+            SDL_PhysFS_Quit();
         }
     }
 }
@@ -281,12 +268,16 @@ typedef struct SDL_Libretro_PhysFS_FileList {
 /**
  * @internal
  * Recursively collect the regular files under `dir` in the PhysFS search path.
+ *
+ * Skips what macOS adds to a .zip: the "__MACOSX" directory and "._" files,
+ * which carry the content's name and extension but aren't content.
  */
 static void SDL_Libretro_PhysFS_CollectFiles(const char* dir, SDL_Libretro_PhysFS_FileList* list) {
     char** entries = PHYSFS_enumerateFiles(dir);
     if (!entries) return;
 
     for (char** entry = entries; *entry; entry++) {
+        if (SDL_strcmp(*entry, "__MACOSX") == 0 || SDL_strncmp(*entry, "._", 2) == 0) continue;
         char full[SDL_LIBRETRO_MAX_PATH];
         SDL_snprintf(full, sizeof(full), "%s/%s", dir, *entry);
         PHYSFS_Stat st;
@@ -307,40 +298,6 @@ static void SDL_Libretro_PhysFS_CollectFiles(const char* dir, SDL_Libretro_PhysF
         }
     }
     PHYSFS_freeList(entries);
-}
-
-/**
- * @internal
- * Whether an archive entry is clutter rather than content: anything in a
- * "__MACOSX" directory (the resource forks macOS adds to a .zip, like
- * "__MACOSX/._mario.nes"), and hidden files and directories (".DS_Store").
- *
- * @param path the entry's path within the archive.
- */
-static bool SDL_Libretro_PhysFS_IsJunkEntry(const char* path) {
-    while (path) {
-        if (path[0] == '.') return true;
-        if (SDL_strncmp(path, "__MACOSX", 8) == 0 && (path[8] == '/' || path[8] == '\0')) return true;
-        path = SDL_strchr(path, '/');
-        if (path) path++;
-    }
-    return false;
-}
-
-/**
- * @internal
- * SDL_qsort() callback ordering paths by depth, then by name, so entries in
- * the archive's root come before nested ones.
- */
-static int SDLCALL SDL_Libretro_PhysFS_ComparePaths(const void* a, const void* b) {
-    const char* pathA = *(const char* const*)a;
-    const char* pathB = *(const char* const*)b;
-    int depthA = 0;
-    int depthB = 0;
-    for (const char* c = pathA; *c; c++) depthA += *c == '/';
-    for (const char* c = pathB; *c; c++) depthB += *c == '/';
-    if (depthA != depthB) return depthA - depthB;
-    return SDL_strcmp(pathA, pathB);
 }
 
 /**
@@ -376,9 +333,7 @@ static bool SDL_Libretro_PhysFS_IsLoadableExtension(const SDL_Libretro* lr, cons
  *    any core recognizes.
  * 4. Without a loaded core, grab the first file.
  *
- * Subdirectories are searched recursively, with entries nearer the archive's
- * root coming first. Hidden files and macOS's "__MACOSX" directory are never
- * picked.
+ * Subdirectories are searched recursively.
  *
  * @param lr the libretro context, for the loaded core and core library.
  * @param mountPoint the PhysFS mount point the archive is mounted at.
@@ -392,22 +347,6 @@ static bool SDL_Libretro_PhysFS_IsLoadableExtension(const SDL_Libretro* lr, cons
 static bool SDL_Libretro_PhysFS_PickContent(SDL_Libretro* lr, const char* mountPoint, const char* archivePath, const char* validExts, char* dst, size_t dstSize) {
     SDL_Libretro_PhysFS_FileList list = {0};
     SDL_Libretro_PhysFS_CollectFiles(mountPoint, &list);
-
-    // Drop the clutter, and put the entries nearest the root first.
-    size_t prefixLen = SDL_strlen(mountPoint) + 1;
-    int kept = 0;
-    for (int i = 0; i < list.count; i++) {
-        if (SDL_Libretro_PhysFS_IsJunkEntry(list.paths[i] + prefixLen)) {
-            SDL_free(list.paths[i]);
-        }
-        else {
-            list.paths[kept++] = list.paths[i];
-        }
-    }
-    list.count = kept;
-    if (list.count > 1) {
-        SDL_qsort(list.paths, (size_t)list.count, sizeof(char*), SDL_Libretro_PhysFS_ComparePaths);
-    }
 
     bool hasExts = validExts != NULL && validExts[0] != '\0';
 
@@ -472,12 +411,7 @@ static bool SDL_Libretro_PhysFS_PickContent(SDL_Libretro* lr, const char* mountP
  * For need_fullpath cores that read files from the OS rather than the VFS:
  * the picked content may refer to other files in the archive, like a .cue
  * sheet's tracks or an .m3u's discs, so they're all extracted, keeping the
- * archive's layout. The directory is named after the archive, uniquified
- * with a "-<n>" suffix when taken, in the "extracted" directory of the
- * frontend's temp directory.
- *
- * The first extraction clears out the "extracted" directory, since anything
- * in it then was left behind by a run that didn't get to unload its game.
+ * archive's layout. The directory is named after the archive.
  *
  * @param lr the libretro context.
  * @param archivePath the OS path of the archive (used for the name).
@@ -485,8 +419,6 @@ static bool SDL_Libretro_PhysFS_PickContent(SDL_Libretro* lr, const char* mountP
  * @param dirSize the size of `dir` in bytes.
  * @returns true when every file was extracted; on failure nothing is left behind.
  */
-static bool SDL_Libretro_PhysFS_extractedCleaned = false; /**< Leftover extractions were cleared, which is done once. */
-
 static bool SDL_Libretro_PhysFS_ExtractArchive(SDL_Libretro* lr, const char* archivePath, char* dir, size_t dirSize) {
     char tempDir[SDL_LIBRETRO_MAX_PATH];
     if (!SDL_Libretro_GetTempDirectory(lr, tempDir, sizeof(tempDir))) {
@@ -497,27 +429,12 @@ static bool SDL_Libretro_PhysFS_ExtractArchive(SDL_Libretro* lr, const char* arc
         SDL_strlcpy(name, "content", sizeof(name));
     }
 
-    // Extractions get a directory of their own, away from the other temp
-    // files, so leftovers can be removed without touching anything else.
-    if (SDL_strlcat(tempDir, "extracted/", sizeof(tempDir)) >= sizeof(tempDir)) {
-        return SDL_SetError("[SDL_Libretro] Temp directory path is too long");
-    }
-    if (!SDL_Libretro_PhysFS_extractedCleaned) {
-        SDL_Libretro_PhysFS_extractedCleaned = true;
-        SDL_Libretro_RemoveTree(tempDir);
-    }
-    if (!SDL_CreateDirectory(tempDir)) {
-        return SDL_SetError("[SDL_Libretro] Failed to create temp directory '%s': %s", tempDir, SDL_GetError());
-    }
-
-    // Find a directory name that doesn't exist yet.
+    // A directory already there was left behind by a run that didn't get to
+    // unload this archive, so it's replaced, and leftovers never pile up.
+    // Only a second instance running the same archive out of the same save
+    // directory could still be using it, and those already share save files.
     SDL_snprintf(dir, dirSize, "%s%s/", tempDir, name);
-    for (int attempt = 1; SDL_GetPathInfo(dir, NULL); attempt++) {
-        if (attempt > 99) {
-            return SDL_SetError("[SDL_Libretro] Could not find a free directory name for '%s' in '%s'", name, tempDir);
-        }
-        SDL_snprintf(dir, dirSize, "%s%s-%d/", tempDir, name, attempt);
-    }
+    SDL_Libretro_RemoveTree(dir);
 
     SDL_Libretro_PhysFS_FileList list = {0};
     SDL_Libretro_PhysFS_CollectFiles(SDL_LIBRETRO_PHYSFS_MOUNT_POINT, &list);
@@ -647,11 +564,7 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
         return SDL_SetError("[SDL_Libretro] Cannot load '%s': the archive '%s' is still in use and could not be unmounted", gamePath, lr->physfsMountSource);
     }
 
-    bool physfsReady = SDL_Libretro_PhysFS_Init(lr);
-    if (!physfsReady) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to initialize PhysFS, so '%s' is loaded as it is: %s", gamePath, SDL_GetError());
-    }
-    if (physfsReady && !coreTakesZip) {
+    if (SDL_Libretro_PhysFS_Init(lr) && !coreTakesZip) {
         if (data) {
             // PhysFS frees the buffer with SDL_free() when it's unmounted.
             mounted = PHYSFS_mountMemory(data, (PHYSFS_uint64)size, SDL_free, gamePath, SDL_LIBRETRO_PHYSFS_MOUNT_POINT, 1) != 0;
@@ -760,8 +673,7 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
  * a PhysFS-backed VFS for full-path cores that use the libretro VFS. Full-path
  * cores that read files from the OS get the whole archive extracted to a temp
  * directory instead, so content like a .cue sheet finds its tracks; it's
- * removed when the game unloads, and any left behind by a crash are removed
- * by the next run's first extraction.
+ * removed when the game unloads.
  * A core that asks for the VFS but fails to load the virtual path gets a second
  * try with the archive extracted the same way.
  *
@@ -778,8 +690,7 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
  *
  * Any running game is unloaded and any previous archive unmounted first. If
  * that archive still has files open, it can't be unmounted and the load fails.
- * Hidden files and macOS's "__MACOSX" directory inside the archive are never
- * picked as the content.
+ * The "__MACOSX" directory and "._" files macOS adds to an archive are ignored.
  * PhysFS is initialized on demand; if that or mounting the archive fails, the
  * .zip falls back to a plain SDL_Libretro_LoadGame()-style load. Without a
  * loaded core, the core is picked from the library by the chosen content file

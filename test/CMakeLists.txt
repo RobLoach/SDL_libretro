@@ -47,7 +47,7 @@ if(SDL_LIBRETRO_PHYSFS)
     #   test_basename.zip - a base-name match must have a loadable extension
     #   test_siblings.zip - need_fullpath content beside a file in a subdirectory
     #   test_fopen.zip    - need_fullpath content the test core opens with stdio
-    #   test_junk.zip     - macOS clutter, a hidden file and a nested file beside the content
+    #   test_junk.zip     - macOS clutter beside the content
     set(TEST_ZIP_STAGING "${CMAKE_CURRENT_BINARY_DIR}/test_zip_staging")
     file(MAKE_DIRECTORY ${TEST_ZIP_STAGING})
     file(MAKE_DIRECTORY ${TEST_ZIP_STAGING}/sub/dir)
@@ -66,13 +66,11 @@ if(SDL_LIBRETRO_PHYSFS)
     file(WRITE ${TEST_ZIP_STAGING}/siblings/data/track.bin "TRACK")
     file(WRITE ${TEST_ZIP_STAGING}/fopen.vfs "FOPEN PICK")
     file(MAKE_DIRECTORY ${TEST_ZIP_STAGING}/junk/__MACOSX)
-    file(MAKE_DIRECTORY ${TEST_ZIP_STAGING}/junk/AAA)
     file(WRITE ${TEST_ZIP_STAGING}/junk/__MACOSX/._zelda.txt "WRONG MACOS PICK")
-    file(WRITE ${TEST_ZIP_STAGING}/junk/.hidden.txt "WRONG HIDDEN PICK")
-    file(WRITE ${TEST_ZIP_STAGING}/junk/AAA/nested.txt "WRONG NESTED PICK")
+    file(WRITE ${TEST_ZIP_STAGING}/junk/._zelda.txt "WRONG DOUBLE PICK")
     file(WRITE ${TEST_ZIP_STAGING}/junk/zelda.txt "ROOT PICK")
     execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_junk.zip --format=zip __MACOSX/._zelda.txt .hidden.txt AAA/nested.txt zelda.txt
+        ${CMAKE_CURRENT_BINARY_DIR}/test_junk.zip --format=zip __MACOSX/._zelda.txt ._zelda.txt zelda.txt
         WORKING_DIRECTORY ${TEST_ZIP_STAGING}/junk)
     execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
         ${CMAKE_CURRENT_BINARY_DIR}/test_content.zip --format=zip test_content.txt
