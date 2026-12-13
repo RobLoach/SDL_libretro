@@ -310,7 +310,6 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info) {
     info->timing.sample_rate = 44100.0;
 }
 
-
 RETRO_API unsigned test_core_get_port_device(unsigned port) {
     return port < 16 ? port_devices[port] : RETRO_DEVICE_NONE;
 }
