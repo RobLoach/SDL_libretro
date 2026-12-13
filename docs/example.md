@@ -15,4 +15,4 @@ With only a game, the app loads it with the first core in the `cores` directory 
 
 ## Paths
 
-The example app looks for cores in the `cores` directory next to its executable, so it finds them however it's launched. The cores the build downloads go in `build/cores`; with a multi-config generator (Visual Studio, Xcode), building the app copies them to `build/<Config>/cores`. Saves, system files (BIOS) and `SDL_libretro.cfg` go in the app's pref path (`SDL_GetPrefPath()`, e.g. `~/.local/share/SDL_libretro/SDL_libretro/` on Linux); `SDL_libretro.cfg` can point any of these directories elsewhere.
+The example app looks for cores in the `cores` directory next to its executable, so it finds them however it's launched. Saves, system files (BIOS) and `SDL_libretro.cfg` go in the app's pref path (`SDL_GetPrefPath()`, e.g. `~/.local/share/SDL_libretro/SDL_libretro/` on Linux); `SDL_libretro.cfg` can point any of these directories elsewhere.

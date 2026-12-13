@@ -43,11 +43,10 @@ foreach(CORE IN LISTS SDL_LIBRETRO_CORES)
     endforeach()
 endforeach()
 
-# One missing core is tolerable, but the web build can't load cores from
-# anywhere else, so an app with none at all is not worth building or publishing.
+# The web build can't load cores from anywhere else.
 if(SDL_LIBRETRO_PRELOADED_CORES EQUAL 0)
-    message(FATAL_ERROR "No libretro core is available to preload into the Emscripten SDL_libretro app: "
-        "every core download failed. Check the network and re-run the configure step.")
+    message(FATAL_ERROR "No libretro core was downloaded to preload into the Emscripten SDL_libretro app. "
+        "Check the network and re-run the configure step.")
 endif()
 
 # The prebuilt cores are SIDE_MODULEs that import libretro-common
