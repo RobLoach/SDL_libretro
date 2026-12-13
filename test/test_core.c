@@ -440,9 +440,23 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
     static const struct retro_memory_map mmap = { mmap_desc, 1 };
     if (environ_cb) environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, (void *)&mmap);
 
+    // "fopen.vfs" stands in for the files a VFS-aware core still opens with
+    // plain stdio: it only loads from a real file, never from a virtual path.
+    const char *base = (game && game->path) ? strrchr(game->path, '/') : NULL;
+    bool plain_file = game && game->path && strcmp(base ? base + 1 : game->path, "fopen.vfs") == 0;
+
     if (game && game->data && game->size > 0) {
         size_t n = game->size < sizeof(save_ram) ? game->size : sizeof(save_ram);
         memcpy(save_ram, game->data, n);
+    } else if (plain_file) {
+        FILE *file = fopen(game->path, "rb");
+        if (!file) {
+            game_loaded = false;
+            return false;
+        }
+        size_t n = fread(save_ram, 1, sizeof(save_ram), file);
+        (void)n;
+        fclose(file);
     } else if (game && game->path && environ_cb) {
         // Path-only content (need_fullpath): read it through the frontend VFS
         // into save_ram so tests can verify the bytes were reachable, even
