@@ -27,7 +27,7 @@ function(_sdl_libretro_fetch_sdl3)
     FetchContent_Declare(
         SDL3Source
         GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-        GIT_TAG release-3.4.18
+        GIT_TAG release-3.4.22
     )
     FetchContent_MakeAvailable(SDL3Source)
 endfunction()
