@@ -24,14 +24,15 @@ static void SDL_Libretro_SanitizeSectionName(char* dst, size_t dstSize, const ch
 /**
  * Reads a top-level integer setting, when it's saved and within the given range.
  *
- * An out of range value is ignored with a warning, rather than being wrapped
- * or truncated by a cast into something the user never asked for.
+ * Anything else is ignored with a warning, rather than being wrapped or
+ * truncated by a cast into something the user never asked for.
  */
-static bool SDL_Libretro_GetConfigInt(const SDL_ini* ini, const char* key, Sint64 min, Sint64 max, Sint64 current, Sint64* value) {
+static bool SDL_Libretro_GetConfigInt(const SDL_ini* ini, const char* key, Sint64 min, Sint64 max, Sint64* value) {
     if (!INI_HasValue(ini, NULL, key)) return false;
-    Sint64 saved = INI_GetInt(ini, NULL, key, current);
+    // A value that isn't a number reads as out of range.
+    Sint64 saved = INI_GetInt(ini, NULL, key, min - 1);
     if (saved < min || saved > max) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Ignoring config '%s = %s': out of range", key, INI_GetString(ini, NULL, key, ""));
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Ignoring config '%s = %s': not a number in range", key, INI_GetString(ini, NULL, key, ""));
         return false;
     }
     *value = saved;
@@ -47,9 +48,9 @@ static bool SDL_Libretro_GetConfigInt(const SDL_ini* ini, const char* key, Sint6
  * config is set up, so it isn't overwritten with defaults.
  * Any previously initialized config is discarded without being saved.
  *
- * Settings that are out of range, or not a number, are ignored with a warning
- * and keep their current value. An input binding or directory saved with an
- * empty value is loaded as unbound or unset.
+ * Settings that are out of range, or not a number, are ignored and keep
+ * their current value. An input binding saved with an empty value is loaded
+ * as unbound.
  *
  * The saved options of a core are applied when it loads. When a core is
  * already loaded, its saved options are applied right away, replacing its
@@ -94,32 +95,24 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
 
     // Get all the configs. Numbers are range checked before they're cast for their setter.
     Sint64 number = 0;
-    if (INI_HasValue(ini, NULL, "volume")) {
-        float volume = INI_GetFloat(ini, NULL, "volume", SDL_Libretro_GetVolume(lr));
-        if (SDL_isnanf(volume) || SDL_isinff(volume)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Ignoring config 'volume = %s': not a finite number", INI_GetString(ini, NULL, "volume", ""));
-        }
-        else {
-            SDL_Libretro_SetVolume(lr, volume);
-        }
-    }
-    // An empty username or directory is a saved setting too, so only a missing key keeps the current one.
-    if (INI_HasKey(ini, NULL, "username"))
-        SDL_Libretro_SetUsername(lr, INI_GetString(ini, NULL, "username", ""));
-    if (SDL_Libretro_GetConfigInt(ini, "audiolatency", 0, SDL_MAX_UINT32, (Sint64)SDL_Libretro_GetAudioLatency(lr), &number))
+    if (INI_HasValue(ini, NULL, "volume"))
+        SDL_Libretro_SetVolume(lr, INI_GetFloat(ini, NULL, "volume", SDL_Libretro_GetVolume(lr)));
+    if (INI_HasValue(ini, NULL, "username"))
+        SDL_Libretro_SetUsername(lr, INI_GetString(ini, NULL, "username", SDL_Libretro_GetUsername(lr)));
+    if (SDL_Libretro_GetConfigInt(ini, "audiolatency", 0, SDL_MAX_UINT32, &number))
         SDL_Libretro_SetAudioLatency(lr, (unsigned)number);
-    if (SDL_Libretro_GetConfigInt(ini, "fitmode", SDL_LIBRETRO_FIT_FIRST, SDL_LIBRETRO_FIT_COUNT - 1, (Sint64)SDL_Libretro_GetFitMode(lr), &number))
+    if (SDL_Libretro_GetConfigInt(ini, "fitmode", SDL_LIBRETRO_FIT_FIRST, SDL_LIBRETRO_FIT_COUNT - 1, &number))
         SDL_Libretro_SetFitMode(lr, (SDL_LibretroFitMode)number);
-    if (SDL_Libretro_GetConfigInt(ini, "scalemode", SDL_MIN_SINT32, SDL_MAX_SINT32, (Sint64)SDL_Libretro_GetScaleMode(lr), &number)) {
+    if (SDL_Libretro_GetConfigInt(ini, "scalemode", SDL_MIN_SINT32, SDL_MAX_SINT32, &number)) {
         // The setter knows which scale modes this SDL has.
         if (!SDL_Libretro_SetScaleMode(lr, (SDL_ScaleMode)number)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Ignoring config 'scalemode = %s': not a scale mode", INI_GetString(ini, NULL, "scalemode", ""));
         }
     }
-    if (INI_HasKey(ini, NULL, "savedirectory"))
-        SDL_Libretro_SetSaveDirectory(lr, INI_GetString(ini, NULL, "savedirectory", ""));
-    if (INI_HasKey(ini, NULL, "systemdirectory"))
-        SDL_Libretro_SetSystemDirectory(lr, INI_GetString(ini, NULL, "systemdirectory", ""));
+    if (INI_HasValue(ini, NULL, "savedirectory"))
+        SDL_Libretro_SetSaveDirectory(lr, INI_GetString(ini, NULL, "savedirectory", SDL_Libretro_GetSaveDirectory(lr)));
+    if (INI_HasValue(ini, NULL, "systemdirectory"))
+        SDL_Libretro_SetSystemDirectory(lr, INI_GetString(ini, NULL, "systemdirectory", SDL_Libretro_GetSystemDirectory(lr)));
     if (INI_HasValue(ini, NULL, "coredirectory"))
         SDL_Libretro_SetCoreDirectory(lr, INI_GetString(ini, NULL, "coredirectory", SDL_Libretro_GetCoreDirectory(lr)));
     if (INI_HasValue(ini, NULL, "coreassetsdirectory"))
@@ -139,21 +132,21 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
         }
     }
     // The limit has to fit in a size_t, which is narrower than the saved number on 32-bit.
-    Sint64 maxBytes = (Uint64)SDL_SIZE_MAX < (Uint64)SDL_MAX_SINT64 ? (Sint64)SDL_SIZE_MAX : SDL_MAX_SINT64;
-    if (SDL_Libretro_GetConfigInt(ini, "rewindmemorylimit", 0, maxBytes, (Sint64)SDL_Libretro_GetRewindMemoryLimit(lr), &number))
+    Sint64 maxBytes = (Sint64)SDL_min((Uint64)SDL_SIZE_MAX, (Uint64)SDL_MAX_SINT64);
+    if (SDL_Libretro_GetConfigInt(ini, "rewindmemorylimit", 0, maxBytes, &number))
         SDL_Libretro_SetRewindMemoryLimit(lr, (size_t)number);
     if (INI_HasValue(ini, NULL, "sramautosaveinterval")) {
         Sint64 seconds = INI_GetInt(ini, NULL, "sramautosaveinterval", (Sint64)SDL_Libretro_GetSRAMAutoSaveInterval(lr));
         SDL_Libretro_SetSRAMAutoSaveInterval(lr, (seconds > 0 && seconds <= SDL_MAX_UINT32) ? (unsigned)seconds : 0);
     }
-    if (SDL_Libretro_GetConfigInt(ini, "mouseport", 0, SDL_LIBRETRO_MAX_USERS - 1, (Sint64)SDL_Libretro_GetMousePort(lr), &number))
+    if (SDL_Libretro_GetConfigInt(ini, "mouseport", 0, SDL_LIBRETRO_MAX_USERS - 1, &number))
         SDL_Libretro_SetMousePort(lr, (unsigned)number);
     if (INI_HasValue(ini, NULL, "language")) {
         // -1 (or anything out of range) detects it from the system locale.
         Sint64 language = INI_GetInt(ini, NULL, "language", (Sint64)lr->language);
         SDL_Libretro_SetLanguage(lr, (language >= 0 && language < RETRO_LANGUAGE_LAST) ? (int)language : -1);
     }
-    if (INI_HasKey(ini, NULL, "filebrowserdirectory"))
+    if (INI_HasValue(ini, NULL, "filebrowserdirectory"))
         SDL_strlcpy(lr->fileBrowserStartDirectory, INI_GetString(ini, NULL, "filebrowserdirectory", ""), sizeof(lr->fileBrowserStartDirectory));
 
     // Player 1 keyboard bindings, stored as SDL scancode names. An unbound
