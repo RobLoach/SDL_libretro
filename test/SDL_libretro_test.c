@@ -2859,6 +2859,10 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
     }
     SDL_free(expected);
 
+    // A mode with neither READ nor WRITE opens nothing, not even from the archive.
+    SDLTest_AssertCheck(lr->vfs_interface.open(lr->core.contentPath, 0, 0) == NULL,
+        "PhysFS VFS open without READ or WRITE fails");
+
     SDL_Libretro_PhysFS_Quit(lr);
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);

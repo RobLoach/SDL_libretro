@@ -46,7 +46,7 @@ static struct retro_vfs_file_handle* SDL_Libretro_PhysFS_VFS_Open(const char* pa
     PHYSFS_Stat st;
     if (path && (mode & RETRO_VFS_FILE_ACCESS_WRITE) == 0 &&
         PHYSFS_stat(path, &st) && st.filetype == PHYSFS_FILETYPE_REGULAR) {
-        SDL_IOStream* io = SDL_PhysFS_IOFromFile(path);
+        SDL_IOStream* io = (mode & RETRO_VFS_FILE_ACCESS_READ) != 0 ? SDL_PhysFS_IOFromFile(path) : NULL;
         if (io) {
             return SDL_Libretro_VFS_WrapIO(io, path, mode);
         }
