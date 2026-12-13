@@ -244,7 +244,7 @@ static bool SDL_Libretro_InitAudio(SDL_Libretro* lr) {
         (void*)lr);
 
     if (!lr->core.audioStream) {
-        SDL_SetError("[SDL_Libretro] Failed to open audio device: %s", SDL_GetError());
+        SDL_Libretro_SetErrorWithCause("[SDL_Libretro] Failed to open audio device");
         return false;
     }
 
@@ -264,7 +264,7 @@ static bool SDL_Libretro_InitAudio(SDL_Libretro* lr) {
     float ratio = SDL_fabsf(lr->core.speed) * lr->core.drcAdjustment;
     if (ratio < 0.01f) ratio = 1.0f;
     if (!SDL_SetAudioStreamFrequencyRatio(lr->core.audioStream, ratio)) {
-        SDL_SetError("[SDL_Libretro] Failed to set audio frequency: %s", SDL_GetError());
+        SDL_Libretro_SetErrorWithCause("[SDL_Libretro] Failed to set audio frequency");
         SDL_DestroyAudioStream(lr->core.audioStream);
         lr->core.audioStream = NULL;
         return false;

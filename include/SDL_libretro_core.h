@@ -247,7 +247,7 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     // Load the core handle.
     lr->core.symbols.handle = SDL_LoadObject(core);
     if (!lr->core.symbols.handle) {
-        SDL_SetError("[SDL_Libretro] Failed to load core '%s': %s", core, SDL_GetError());
+        SDL_Libretro_SetErrorWithCause("[SDL_Libretro] Failed to load core '%s'", core);
         return false;
     }
 
@@ -1081,12 +1081,14 @@ const char* SDL_Libretro_GetUsername(SDL_Libretro* lr) {
  * The volume is kept across core and game loads, and applied to the audio stream as soon as one is open.
  *
  * @param lr the libretro context. NULL is ignored.
- * @param volume the volume, from 0.0 (silent) to 1.0 (full); values outside that range are clamped.
+ * @param volume the volume, from 0.0 (silent) to 1.0 (full); values outside that range are clamped, and NaN or an infinity is ignored.
  *
  * @see SDL_Libretro_GetVolume()
  */
 void SDL_Libretro_SetVolume(SDL_Libretro* lr, float volume) {
     if (!lr) return;
+    // NaN compares false against both bounds, so SDL_clamp() would let it through.
+    if (SDL_isnanf(volume) || SDL_isinff(volume)) return;
     lr->volume = SDL_clamp(volume, 0.0f, 1.0f);
     if (lr->core.audioStream) {
         SDL_SetAudioStreamGain(lr->core.audioStream, lr->volume);
