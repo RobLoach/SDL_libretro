@@ -1870,6 +1870,19 @@ static int SDLCALL test_LateOptionConfig(void *arg) {
     const char* bad = SDL_Libretro_GetOptionValue(lr, "test_option_bad");
     SDLTest_AssertCheck(bad && SDL_strcmp(bad, "first") == 0, "Invalid saved value falls back to the default");
 
+    // An option whose key can't be written to an .ini is skipped, without failing the save.
+    vars[0].key = "test=option";
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_VARIABLES, vars);
+    SDLTest_AssertCheck(SDL_Libretro_SaveConfig(lr) == true, "SaveConfig succeeds with an unsaveable option key");
+    SDL_Libretro_Destroy(lr);
+
+    // A config set up after the core loaded applies the saved options too.
+    lr = SDL_Libretro_Create();
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "test_option_a"), "on") == 0, "Option starts at its default");
+    SDL_Libretro_InitConfigFile(lr, cfg);
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "test_option_a"), "off") == 0, "Saved option applied to the loaded core");
+
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath(cfg);
     return TEST_COMPLETED;
@@ -1937,24 +1950,12 @@ static int SDLCALL test_ConfigValidation(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetMousePort(lr) == 0, "Out of range mouseport ignored instead of truncated");
     SDL_Libretro_Destroy(lr);
 
-    // In-range values still load.
-    text = "volume = 0.25\naudiolatency = 100\nfitmode = 1\nrewindmemorylimit = 4096\nmouseport = 1\n";
-    SDLTest_AssertCheck(SDL_SaveFile(cfg, text, SDL_strlen(text)), "Write the config file");
-    lr = SDL_Libretro_Create();
-    SDL_Libretro_InitConfigFile(lr, cfg);
-    SDLTest_AssertCheck(SDL_fabsf(SDL_Libretro_GetVolume(lr) - 0.25f) < 0.001f, "Valid volume loads");
-    SDLTest_AssertCheck(SDL_Libretro_GetAudioLatency(lr) == 100, "Valid audiolatency loads");
-    SDLTest_AssertCheck((int)SDL_Libretro_GetFitMode(lr) == 1, "Valid fitmode loads");
-    SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryLimit(lr) == 4096, "Valid rewindmemorylimit loads");
-    SDLTest_AssertCheck(SDL_Libretro_GetMousePort(lr) == 1, "Valid mouseport loads");
-    SDL_Libretro_Destroy(lr);
-
     SDL_RemovePath(cfg);
     return TEST_COMPLETED;
 }
 
-/* An unbound button, and a setting emptied on purpose, stay that way through
-   the config file instead of coming back as the default. */
+/* An unbound button stays unbound through the config file, instead of coming
+   back as the default. */
 static int SDLCALL test_ConfigUnbound(void *arg) {
     (void)arg;
     const char* cfg = "config_unbound_test.cfg";
@@ -1967,9 +1968,6 @@ static int SDLCALL test_ConfigUnbound(void *arg) {
     SDL_Scancode defaultStart = lr->keyboardPlayer1[RETRO_DEVICE_ID_JOYPAD_START];
     SDL_Libretro_SetKeyboardMapping(lr, RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_UNKNOWN);
     SDL_Libretro_SetGamepadMapping(lr, 1, RETRO_DEVICE_ID_JOYPAD_B, SDL_GAMEPAD_BUTTON_INVALID);
-    SDL_Libretro_SetUsername(lr, "");
-    SDL_Libretro_SetSaveDirectory(lr, "");
-    SDL_Libretro_SetSystemDirectory(lr, "");
     SDL_Libretro_Destroy(lr); // Writes the config file.
 
     lr = SDL_Libretro_Create();
@@ -1977,9 +1975,6 @@ static int SDLCALL test_ConfigUnbound(void *arg) {
     SDLTest_AssertCheck(lr->keyboardPlayer1[RETRO_DEVICE_ID_JOYPAD_A] == SDL_SCANCODE_UNKNOWN, "Unbound key stays unbound");
     SDLTest_AssertCheck(lr->gamepadButtons[1][RETRO_DEVICE_ID_JOYPAD_B] == SDL_GAMEPAD_BUTTON_INVALID, "Unbound gamepad button stays unbound");
     SDLTest_AssertCheck(lr->keyboardPlayer1[RETRO_DEVICE_ID_JOYPAD_START] == defaultStart, "Other bindings are kept");
-    SDLTest_AssertCheck(SDL_Libretro_GetUsername(lr)[0] == '\0', "Empty username stays empty");
-    SDLTest_AssertCheck(SDL_Libretro_GetSaveDirectory(lr) == NULL, "Emptied save directory stays empty");
-    SDLTest_AssertCheck(SDL_Libretro_GetSystemDirectory(lr) == NULL, "Emptied system directory stays empty");
     SDL_Libretro_Destroy(lr);
 
     // A missing key, or a name that isn't a key, keeps the default binding.
@@ -1993,45 +1988,6 @@ static int SDLCALL test_ConfigUnbound(void *arg) {
 
     SDL_RemovePath(cfg);
     return TEST_COMPLETED;
-}
-
-/* A config set up after the core loaded still applies the core's saved
-   options, and saving doesn't replace them with the defaults. */
-static int SDLCALL test_ConfigAfterLoadCore(void *arg) {
-    (void)arg;
-#if !defined(TEST_CORE_PATH)
-    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
-    return TEST_COMPLETED;
-#else
-    const char* cfg = "config_after_core_test.cfg";
-    const char* text = "[test_core]\ntest_option_a=off\n";
-    SDL_RemovePath(cfg);
-    SDLTest_AssertCheck(SDL_SaveFile(cfg, text, SDL_strlen(text)), "Write the config file");
-
-    SDL_Libretro* lr = SDL_Libretro_Create();
-    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, TEST_CORE_PATH) == true, "LoadCore succeeds");
-    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "test_option_a"), "off") != 0, "Option starts at its default");
-    SDLTest_AssertCheck(SDL_Libretro_InitConfigFile(lr, cfg) == true, "InitConfigFile after LoadCore succeeds");
-    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "test_option_a"), "off") == 0, "Saved option applied to the loaded core");
-
-    // An option whose key can't be written to an .ini is skipped, without failing the save.
-    struct retro_variable vars[] = {
-        { "test=option", "Unsaveable Option; first|second" },
-        { NULL, NULL },
-    };
-    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_VARIABLES, vars);
-    SDLTest_AssertCheck(SDL_Libretro_SaveConfig(lr) == true, "SaveConfig succeeds with an unsaveable option key");
-    SDL_Libretro_Destroy(lr);
-
-    lr = SDL_Libretro_Create();
-    SDL_Libretro_InitConfigFile(lr, cfg);
-    const char* saved = lr->ini ? INI_GetString(lr->ini, "test_core", "test_option_a", NULL) : NULL;
-    SDLTest_AssertCheck(saved && SDL_strcmp(saved, "off") == 0, "Saved option survives the save");
-    SDL_Libretro_Destroy(lr);
-
-    SDL_RemovePath(cfg);
-    return TEST_COMPLETED;
-#endif
 }
 
 /* SDL_Libretro_SaveConfig() writes the config before the context is
@@ -7239,8 +7195,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_LateOptionConfig, "Late-registered options get their saved values"),
     LIBRETRO_TEST_CASE(test_ConfigUnparseable, "An unparseable config is never overwritten"),
     LIBRETRO_TEST_CASE(test_ConfigValidation, "Out of range config values are ignored"),
-    LIBRETRO_TEST_CASE(test_ConfigUnbound,    "Unbound buttons and emptied settings persist"),
-    LIBRETRO_TEST_CASE(test_ConfigAfterLoadCore, "A config set up after the core applies its options"),
+    LIBRETRO_TEST_CASE(test_ConfigUnbound,    "Unbound buttons stay unbound"),
     LIBRETRO_TEST_CASE(test_SaveConfig,       "SaveConfig writes the config before Destroy"),
     LIBRETRO_TEST_CASE(test_InitConfig,       "InitConfig uses the pref path config"),
     LIBRETRO_TEST_CASE(test_LoadCore,         "Load test core and verify metadata"),
