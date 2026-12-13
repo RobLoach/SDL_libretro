@@ -1130,7 +1130,7 @@ void SDL_Libretro_UnloadGame(SDL_Libretro* lr) {
     if (!lr || !lr->core.gameLoaded) return;
 
     // Keep the game's battery save while the core still has it.
-    SDL_Libretro_AutoSaveSRAM(lr);
+    SDL_Libretro_FlushSRAM(lr);
     // Persist the settings and core options while the game's still running.
     SDL_Libretro_SaveConfig(lr);
 
