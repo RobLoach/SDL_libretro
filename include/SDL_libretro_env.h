@@ -765,7 +765,7 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             if (lr->core.fastforwardOverride.fastforward) {
                 if (!wasActive) lr->core.fastforwardOverrideSavedSpeed = lr->core.speed;
                 float ratio = lr->core.fastforwardOverride.ratio;
-                lr->core.speed = ratio > 1.0f ? ratio : 10.0f;
+                lr->core.speed = ratio > 1.0f ? SDL_min(ratio, SDL_LIBRETRO_MAX_SPEED) : 10.0f;
             }
             else if (wasActive) {
                 // false hands control back to the frontend: restore the user's speed, don't force 1x.

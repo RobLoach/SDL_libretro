@@ -527,7 +527,16 @@ static int SDLCALL test_VolumeSpeed(void *arg) {
     SDL_Libretro_SetSpeed(lr, -5.0f);
     SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 0.0f, "Speed clamped to 0.0 from -5.0");
     SDL_Libretro_SetSpeed(lr, 10.0f);
-    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 10.0f, "Speed set to 10.0 (no upper clamp)");
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 10.0f, "Speed set to 10.0");
+    SDL_Libretro_SetSpeed(lr, 1.0e9f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == SDL_LIBRETRO_MAX_SPEED, "Speed clamped to the maximum from 1e9, got %f", SDL_Libretro_GetSpeed(lr));
+    SDL_Libretro_SetSpeed(lr, 2.0f);
+    SDL_Libretro_SetSpeed(lr, SDL_sqrtf(-1.0f));
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "NaN speed is ignored, got %f", SDL_Libretro_GetSpeed(lr));
+    SDL_Libretro_SetSpeed(lr, SDL_powf(10.0f, 100.0f));
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "Infinite speed is ignored, got %f", SDL_Libretro_GetSpeed(lr));
+    SDL_Libretro_SetSpeed(lr, -SDL_powf(10.0f, 100.0f));
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "Negative infinite speed is ignored, got %f", SDL_Libretro_GetSpeed(lr));
     SDL_Libretro_SetSpeed(NULL, 2.0f);
 
     SDL_Libretro_Destroy(lr);
@@ -2197,12 +2206,12 @@ static int SDLCALL test_FrameTime(void *arg) {
     SDLTest_AssertCheck(test_frameTimeCount == 1 && test_frameTimes[0] == coreReference,
         "First tick reports the core reference, got %d calls, %lld", test_frameTimeCount, (long long)test_frameTimes[0]);
 
-    // At 1x, a 50ms stall runs two catch-up ticks that share the measured time.
+    // At 1x, a 40ms stall runs two catch-up ticks that share the measured time.
     test_frameTimeCount = 0;
-    test_fakeTicksNS += 50 * SDL_NS_PER_MS;
+    test_fakeTicksNS += 40 * SDL_NS_PER_MS;
     SDL_Libretro_Update(lr);
-    SDLTest_AssertCheck(test_frameTimeCount == 2, "50ms stall runs two catch-up ticks, got %d", test_frameTimeCount);
-    SDLTest_AssertCheck(test_FrameTimesAll(25000),
+    SDLTest_AssertCheck(test_frameTimeCount == 2, "40ms stall runs two catch-up ticks, got %d", test_frameTimeCount);
+    SDLTest_AssertCheck(test_FrameTimesAll(20000),
         "Catch-up ticks report their share of the measured time, got %lld", (long long)test_frameTimes[0]);
 
     // Off 1x speed the core's reference is reported, so game time follows the tick rate.
@@ -2249,6 +2258,114 @@ static int SDLCALL test_FrameTime(void *arg) {
     SDL_Libretro_Update(lr);
     SDLTest_AssertCheck(test_frameTimeCount > 0 && test_FrameTimesAll(coreReference),
         "First tick after an Update() gap reports the core reference, got %d calls, first %lld", test_frameTimeCount, (long long)test_frameTimes[0]);
+
+    test_fakeTicksNS = 0;
+    SDL_Libretro_Destroy(lr);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
+/* Runs `updates` Updates `stepNS` apart from a freshly seeded pacing clock and returns the ticks run. Reports the fewest and most ticks any one Update ran. */
+static int test_RunPacedLoop(SDL_Libretro* lr, int updates, Uint64 stepNS, int* minTicks, int* maxTicks) {
+    lr->core.lastTickNS = 0;
+    lr->core.speedAccumulator = 0.0;
+    SDL_Libretro_Update(lr);
+
+    int total = 0;
+    *minTicks = SDL_MAX_SINT32;
+    *maxTicks = 0;
+    for (int i = 0; i < updates; i++) {
+        test_frameTimeCount = 0;
+        test_fakeTicksNS += stepNS;
+        SDL_Libretro_Update(lr);
+        total += test_frameTimeCount;
+        *minTicks = SDL_min(*minTicks, test_frameTimeCount);
+        *maxTicks = SDL_max(*maxTicks, test_frameTimeCount);
+    }
+    return total;
+}
+
+/* The core keeps its own frame rate whatever the application's loop rate is. */
+static int SDLCALL test_FramePacing(void *arg) {
+    (void)arg;
+#if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_PATH)
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetRenderer(lr, renderer);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds with test content");
+
+    // Count ticks through the frame-time callback, on a hand-driven clock.
+    test_fakeTicksNS = 1000 * SDL_NS_PER_SECOND;
+    struct retro_frame_time_callback ftcb = { test_FrameTimeCallback, 16666 };
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK, &ftcb), "SET_FRAME_TIME_CALLBACK succeeds");
+
+    const Uint64 loop60NS = SDL_NS_PER_SECOND / 60;
+    int minTicks, maxTicks;
+
+    // Cores within what audio rate control absorbs run one tick per 60 Hz frame, with no judder.
+    lr->core.fps = 59.94;
+    int ticks = test_RunPacedLoop(lr, 600, loop60NS, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks == 600 && minTicks == 1 && maxTicks == 1, "59.94 fps core runs one tick per 60 Hz frame, got %d ticks (%d..%d per Update)", ticks, minTicks, maxTicks);
+    lr->core.fps = 60.1;
+    ticks = test_RunPacedLoop(lr, 600, loop60NS, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks == 600 && minTicks == 1 && maxTicks == 1, "60.1 fps core runs one tick per 60 Hz frame, got %d ticks (%d..%d per Update)", ticks, minTicks, maxTicks);
+
+    // Cores further off keep their own rate (within that 0.5%) instead of locking to the loop's: 10 seconds is 575 and 547 frames, not 600.
+    lr->core.fps = 57.5;
+    ticks = test_RunPacedLoop(lr, 600, loop60NS, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks >= 574 && ticks <= 579 && maxTicks == 1, "57.5 fps core runs ~575 ticks in 10s of a 60 Hz loop, got %d (%d..%d per Update)", ticks, minTicks, maxTicks);
+    lr->core.fps = 54.7;
+    ticks = test_RunPacedLoop(lr, 600, loop60NS, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks >= 546 && ticks <= 551 && maxTicks == 1, "54.7 fps core runs ~547 ticks in 10s of a 60 Hz loop, got %d (%d..%d per Update)", ticks, minTicks, maxTicks);
+    lr->core.fps = 62.5;
+    ticks = test_RunPacedLoop(lr, 600, loop60NS, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks >= 621 && ticks <= 626 && minTicks == 1, "62.5 fps core runs ~625 ticks in 10s of a 60 Hz loop, got %d (%d..%d per Update)", ticks, minTicks, maxTicks);
+
+    // A loop slower than half the core's rate still keeps the core at full speed.
+    lr->core.fps = 60.0;
+    ticks = test_RunPacedLoop(lr, 250, 40 * SDL_NS_PER_MS, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks >= 599 && ticks <= 601, "60 fps core runs ~600 ticks in 10s of a 25 fps loop, got %d (%d..%d per Update)", ticks, minTicks, maxTicks);
+
+    // A long stall is dropped rather than caught up.
+    ticks = test_RunPacedLoop(lr, 1, 10 * SDL_NS_PER_SECOND, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks >= 1 && ticks <= 4, "A 10s stall runs a few ticks at most, got %d", ticks);
+    ticks = test_RunPacedLoop(lr, 60, loop60NS, &minTicks, &maxTicks) - 60;
+    SDLTest_AssertCheck(ticks == 0, "No backlog is left after a stall, got %d extra ticks", ticks);
+
+    // Fast-forward is capped per Update too.
+    SDL_Libretro_SetSpeed(lr, SDL_LIBRETRO_MAX_SPEED);
+    ticks = test_RunPacedLoop(lr, 1, 10 * SDL_NS_PER_SECOND, &minTicks, &maxTicks);
+    SDLTest_AssertCheck(ticks >= (int)SDL_LIBRETRO_MAX_SPEED && ticks <= (int)SDL_LIBRETRO_MAX_SPEED + 4, "A stall at the maximum speed stays bounded, got %d ticks", ticks);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    test_RunPacedLoop(lr, 2, loop60NS, &minTicks, &maxTicks);
+
+    // Time spent paused isn't caught up on resume: one tick, then the usual cadence.
+    SDL_Libretro_SetSpeed(lr, 0.0f);
+    test_frameTimeCount = 0;
+    for (int i = 0; i < 300; i++) {
+        test_fakeTicksNS += loop60NS;
+        SDL_Libretro_Update(lr);
+    }
+    SDLTest_AssertCheck(test_frameTimeCount == 0, "Nothing runs while paused, got %d ticks", test_frameTimeCount);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    test_fakeTicksNS += loop60NS;
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(test_frameTimeCount == 1, "Resuming from a 5s pause runs one tick, got %d", test_frameTimeCount);
+    test_frameTimeCount = 0;
+    test_fakeTicksNS += loop60NS;
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(test_frameTimeCount == 1, "The Update after resuming runs one tick, got %d", test_frameTimeCount);
 
     test_fakeTicksNS = 0;
     SDL_Libretro_Destroy(lr);
@@ -6937,6 +7054,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_Subsystem,        "Subsystem info incl. per-rom memory descriptors"),
     LIBRETRO_TEST_CASE(test_LoadGame,         "Load game, run frames, save/load state"),
     LIBRETRO_TEST_CASE(test_FrameTime,         "Frame-time callback receives measured deltas"),
+    LIBRETRO_TEST_CASE(test_FramePacing,       "Core keeps its frame rate in off-rate and slow loops"),
     LIBRETRO_TEST_CASE(test_Shutdown,         "A shutdown request stops the core until its game unloads"),
     LIBRETRO_TEST_CASE(test_UnloadGameRunState, "Unloading a game resets rewind speed and run-loop state"),
     LIBRETRO_TEST_CASE(test_GameInfoExt,       "Extended game info via GET_GAME_INFO_EXT"),

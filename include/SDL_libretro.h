@@ -1111,6 +1111,13 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr);
 #define SDL_LIBRETRO_GET_TICKS_NS() SDL_GetTicksNS()
 #endif
 
+/**
+ * The fastest speed SDL_Libretro_SetSpeed() accepts, forward or in rewind.
+ */
+#ifndef SDL_LIBRETRO_MAX_SPEED
+#define SDL_LIBRETRO_MAX_SPEED 100.0f
+#endif
+
 // Implementation fragments are included in dependency order.
 // clang-format off
 #include "SDL_libretro_video.h"
