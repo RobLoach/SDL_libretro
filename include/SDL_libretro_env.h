@@ -82,6 +82,9 @@ static void SDL_Libretro_PerfRegister(struct retro_perf_counter* counter) {
 
     if (lr->core.perfCounterCount >= SDL_arraysize(lr->core.perfCounters)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "PERF: counter registry full (%u), dropping '%s'", lr->core.perfCounterCount, counter->ident ? counter->ident : "?");
+        // Mark it registered anyway, so RETRO_PERFORMANCE_INIT doesn't try
+        // again, and warn again, on every call; it's just left out of the log.
+        counter->registered = true;
         return;
     }
 
@@ -351,6 +354,24 @@ static struct retro_core_option_v2_definition* SDL_Libretro_CoreOptionsV1ToV2(co
         SDL_memcpy(v2defs[i].values, defs[i].values, sizeof(defs[i].values));
     }
     return v2defs;
+}
+
+/**
+ * @internal
+ * Records an environment command nothing handled, so it's only warned about
+ * once per core load. The record lives in the core data, which is cleared
+ * when the core unloads.
+ *
+ * @return true the first time the command is seen, which is when to warn.
+ *         Once the record is full, further commands are never warned about.
+ */
+static bool SDL_Libretro_NoteUnhandledEnv(SDL_Libretro* lr, unsigned cmd) {
+    for (unsigned i = 0; i < lr->core.unhandledEnvCount; i++) {
+        if (lr->core.unhandledEnv[i] == cmd) return false;
+    }
+    if (lr->core.unhandledEnvCount >= SDL_arraysize(lr->core.unhandledEnv)) return false;
+    lr->core.unhandledEnv[lr->core.unhandledEnvCount++] = cmd;
+    return true;
 }
 
 static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
@@ -703,8 +724,8 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             return true;
         }
 
-        // SET_SERIALIZATION_QUIRKS_2 is a newer number for the same command,
-        // with the same data; cores use either.
+        // SET_SERIALIZATION_QUIRKS_2 is a legacy compatibility shim for the
+        // same command, with the same data; cores use either.
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS_2: {
             if (!data) return true;
@@ -758,6 +779,9 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             bool wasActive = lr->core.fastforwardOverrideActive;
             lr->core.fastforwardOverride = *(const struct retro_fastforwarding_override*)data;
             lr->core.fastforwardOverrideActive = lr->core.fastforwardOverride.fastforward;
+            // inhibit_toggle is honoured on its own, whatever fastforward is:
+            // it stays in fastforwardOverride for SDL_Libretro_SetSpeed's
+            // guard until the core clears it or unloads.
             // Bypass SDL_Libretro_SetSpeed so the inhibit_toggle guard doesn't block the core's own request.
             if (lr->core.fastforwardOverride.fastforward) {
                 if (!wasActive) lr->core.fastforwardOverrideSavedSpeed = lr->core.speed;
@@ -767,6 +791,11 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             else if (wasActive) {
                 // false hands control back to the frontend: restore the user's speed, don't force 1x.
                 lr->core.speed = lr->core.fastforwardOverrideSavedSpeed;
+            }
+            // {fastforward=false, inhibit_toggle=true} disables fast-forward
+            // outright, so also stop one the user already had running.
+            if (!lr->core.fastforwardOverride.fastforward && lr->core.fastforwardOverride.inhibit_toggle && lr->core.speed > 1.0f) {
+                lr->core.speed = 1.0f;
             }
             if (lr->core.fastforwardOverride.notification && wasActive != lr->core.fastforwardOverrideActive) {
                 SDL_Libretro_SetMessage(lr, lr->core.fastforwardOverride.fastforward ? "Fast-Forward" : "Normal Speed", 3.0);
@@ -788,10 +817,12 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
 
         case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER: {
             if (!data) return false;
-            // Software rendering only; reporting RETRO_HW_CONTEXT_NONE lets
-            // GL/Vulkan-capable cores fall back to their software path.
+            // Software rendering only. The value is set even though the call
+            // returns false: true would say another hardware rendering API can
+            // be used, and SET_HW_RENDER is refused. false tells the core to
+            // fall back to its software path.
             *(unsigned*)data = RETRO_HW_CONTEXT_NONE;
-            return true;
+            return false;
         }
 
         case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: {
@@ -850,7 +881,8 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
 
         case RETRO_ENVIRONMENT_GET_JIT_CAPABLE: {
             if (!data) return false;
-#if defined(SDL_PLATFORM_EMSCRIPTEN)
+#if defined(SDL_PLATFORM_EMSCRIPTEN) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS) || defined(SDL_PLATFORM_VISIONOS)
+            // No writable and executable memory for an application here.
             *(bool*)data = false;
 #else
             *(bool*)data = true;
@@ -1309,25 +1341,31 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_DEVICE_POWER: {
             if (!data) return true;
             struct retro_device_power* power = (struct retro_device_power*)data;
-            int percent;
-            SDL_PowerState sdl_state = SDL_GetPowerInfo(&power->seconds, &percent);
-            switch (sdl_state) {
+            int seconds = -1;
+            int percent = -1;
+            enum retro_power_state state;
+            switch (SDL_GetPowerInfo(&seconds, &percent)) {
                 case SDL_POWERSTATE_ON_BATTERY:
-                    power->state = RETRO_POWERSTATE_DISCHARGING;
+                    state = RETRO_POWERSTATE_DISCHARGING;
                     break;
                 case SDL_POWERSTATE_CHARGING:
-                    power->state = RETRO_POWERSTATE_CHARGING;
+                    state = RETRO_POWERSTATE_CHARGING;
                     break;
                 case SDL_POWERSTATE_CHARGED:
-                    power->state = RETRO_POWERSTATE_CHARGED;
+                    state = RETRO_POWERSTATE_CHARGED;
                     break;
                 case SDL_POWERSTATE_NO_BATTERY:
-                    power->state = RETRO_POWERSTATE_PLUGGED_IN;
+                    state = RETRO_POWERSTATE_PLUGGED_IN;
                     break;
                 default:
+                    // RETRO_POWERSTATE_UNKNOWN is never reported: the call
+                    // fails instead, and leaves the core's struct untouched.
                     return false;
             }
-            power->percent = (int8_t)percent;
+            power->state = state;
+            // The time left only applies while discharging.
+            power->seconds = (state == RETRO_POWERSTATE_DISCHARGING && seconds >= 0) ? seconds : RETRO_POWERSTATE_NO_ESTIMATE;
+            power->percent = (percent >= 0 && percent <= 100) ? (int8_t)percent : (int8_t)RETRO_POWERSTATE_NO_ESTIMATE;
             return true;
         }
 
@@ -1360,19 +1398,25 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
 
         case 42:
         case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS: {
-            // Completely ignore a request for achievements support, for now.
-            return false;
+            // Not implemented by the library, and most cores announce it, so
+            // it isn't worth a warning. The application can still implement
+            // it through an event watch on
+            // SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS).
+            return SDL_Libretro_PushEnvEvent(lr, RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, data);
         }
 
         // Anything else, including commands the library chooses not to
-        // implement (camera, location, hardware rendering, achievements):
-        // let the application implement the command through an event watch
-        // on SDL_EVENT_LIBRETRO_ENVIRONMENT(cmd).
+        // implement (camera, location, hardware rendering): let the
+        // application implement the command through an event watch on
+        // SDL_EVENT_LIBRETRO_ENVIRONMENT(cmd). The event is pushed on every
+        // call; the warning is logged once per command per core load.
         default: {
             if (SDL_Libretro_PushEnvEvent(lr, cmd, data)) {
                 return true;
             }
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Unhandled environment callback: %u", cmd);
+            if (SDL_Libretro_NoteUnhandledEnv(lr, cmd)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Unhandled environment callback: %u", cmd);
+            }
             return false;
         }
     }

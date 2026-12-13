@@ -2246,8 +2246,10 @@ float SDL_Libretro_GetVolume(const SDL_Libretro* lr) {
  * SDL_Libretro_SetRewindEnabled() and the game's state can be captured;
  * otherwise it is clamped to 0.0f (paused).
  * Audio is pitched to match. The speed resets to 1.0f whenever a core is
- * loaded, and the call is ignored while the core has a fast-forward override
- * active that inhibits toggling.
+ * loaded. While the core inhibits toggling through
+ * RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, the call is ignored when the
+ * core's fast-forward override is active, and otherwise when it would
+ * fast-forward (a speed above 1.0f).
  *
  * @param lr the libretro context.
  * @param speed the speed multiplier.
@@ -2259,7 +2261,8 @@ float SDL_Libretro_GetVolume(const SDL_Libretro* lr) {
 void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
     if (!lr) return;
 
-    if (lr->core.fastforwardOverrideActive && lr->core.fastforwardOverride.inhibit_toggle) return;
+    // inhibit_toggle gives the core exclusive control over fast-forward: its own stays as it is, and the user can't start one.
+    if (lr->core.fastforwardOverride.inhibit_toggle && (lr->core.fastforwardOverrideActive || speed > 1.0f)) return;
 
     if (speed < 0.0f && lr->rewindEnabled && lr->rewindReference) {
         lr->core.speed = speed;
@@ -2301,7 +2304,9 @@ float SDL_Libretro_GetSpeed(const SDL_Libretro* lr) {
  * Indicates whether the core is forcing fast-forward through RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE.
  *
  * While active, the core controls the speed; if it also inhibits toggling,
- * SDL_Libretro_SetSpeed() is ignored.
+ * SDL_Libretro_SetSpeed() is ignored. A core may inhibit toggling without
+ * forcing fast-forward, which only stops SDL_Libretro_SetSpeed() from
+ * fast-forwarding.
  *
  * @param lr the libretro context.
  * @returns true while the core's fast-forward override is active, false otherwise or when lr is NULL.

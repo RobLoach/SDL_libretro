@@ -817,7 +817,7 @@ typedef struct SDL_LibretroCoreData {
 
     // Fast-forward override
     struct retro_fastforwarding_override fastforwardOverride;
-    bool fastforwardOverrideActive;
+    bool fastforwardOverrideActive; /**< The core is forcing fast-forward. fastforwardOverride.inhibit_toggle applies whether or not this is set. */
     float fastforwardOverrideSavedSpeed; /**< The speed in effect when the core's fast-forward override became active, restored when it ends. */
 
     // Core Options
@@ -891,6 +891,10 @@ typedef struct SDL_LibretroCoreData {
     struct retro_perf_counter* perfCounters[64];
     unsigned perfCounterCount;
     retro_perf_tick_t gameTimeNSEC;
+
+    // Unhandled environment commands
+    unsigned unhandledEnv[32]; /**< Environment commands already warned about as unhandled, so each is only logged once per core load. */
+    unsigned unhandledEnvCount;
 } SDL_LibretroCoreData;
 
 /**

@@ -561,6 +561,34 @@ static int SDLCALL test_FastforwardOverrideSpeed(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 0.5f, "Override false restores speed 0.5, got %f", SDL_Libretro_GetSpeed(lr));
     SDLTest_AssertCheck(!SDL_Libretro_IsFastforwardOverrideActive(lr), "Override inactive after false");
 
+    // inhibit_toggle without fastforward disables fast-forward: one already
+    // running stops, and the user can't start another, but can still slow
+    // down or pause.
+    struct retro_fastforwarding_override inhibit = { 0.0f, false, false, true };
+    SDL_Libretro_SetSpeed(lr, 4.0f);
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &inhibit);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 1.0f, "Inhibit stops the user's fast-forward, got %f", SDL_Libretro_GetSpeed(lr));
+    SDLTest_AssertCheck(!SDL_Libretro_IsFastforwardOverrideActive(lr), "Inhibit alone doesn't force fast-forward");
+    SDL_Libretro_SetSpeed(lr, 2.0f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 1.0f, "Inhibit blocks a user fast-forward, got %f", SDL_Libretro_GetSpeed(lr));
+    SDL_Libretro_SetSpeed(lr, 0.5f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 0.5f, "Inhibit still allows slow motion, got %f", SDL_Libretro_GetSpeed(lr));
+
+    // With inhibit_toggle and fastforward, the core's speed can't be changed.
+    struct retro_fastforwarding_override forced = { 3.0f, true, false, true };
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &forced);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 3.0f, "Inhibited override ignores SetSpeed, got %f", SDL_Libretro_GetSpeed(lr));
+
+    // Ending the forced fast-forward while still inhibiting never restores a fast-forward.
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &inhibit);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 0.5f, "Inhibit restores the slow-motion speed, got %f", SDL_Libretro_GetSpeed(lr));
+
+    // Clearing inhibit_toggle hands control back to the user.
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &off);
+    SDL_Libretro_SetSpeed(lr, 2.0f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "The user fast-forwards again once inhibit clears, got %f", SDL_Libretro_GetSpeed(lr));
+
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 #endif
@@ -923,6 +951,42 @@ static int SDLCALL test_GetOverscan(void *arg) {
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 #endif
+}
+
+/* Simple queries answer as libretro.h specifies for this frontend. */
+static int SDLCALL test_EnvironmentQueries(void *arg) {
+    (void)arg;
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro* prevActive = SDL_Libretro_active;
+    SDL_Libretro_active = lr;
+
+    // Software rendering only: the preference is set, and false tells the
+    // core no hardware rendering API can be used.
+    unsigned preferred = RETRO_HW_CONTEXT_OPENGL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred) == false,
+        "GET_PREFERRED_HW_RENDER reports no hardware rendering");
+    SDLTest_AssertCheck(preferred == RETRO_HW_CONTEXT_NONE, "The preferred context is NONE, got %u", preferred);
+
+    // The power state is never UNKNOWN: the call fails instead and leaves
+    // the struct alone. The estimates stay inside their documented ranges.
+    struct retro_device_power power = { RETRO_POWERSTATE_UNKNOWN, 1234, 77 };
+    if (SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_DEVICE_POWER, &power)) {
+        SDLTest_AssertCheck(power.state != RETRO_POWERSTATE_UNKNOWN, "A reported power state is known");
+        SDLTest_AssertCheck(power.percent == RETRO_POWERSTATE_NO_ESTIMATE || (power.percent >= 0 && power.percent <= 100),
+            "The battery percentage is 0-100 or no estimate, got %d", (int)power.percent);
+        SDLTest_AssertCheck(power.seconds >= 0 || power.seconds == RETRO_POWERSTATE_NO_ESTIMATE,
+            "The time left is an estimate or no estimate, got %d", power.seconds);
+        SDLTest_AssertCheck(power.state == RETRO_POWERSTATE_DISCHARGING || power.seconds == RETRO_POWERSTATE_NO_ESTIMATE,
+            "The time left is only estimated while discharging");
+    }
+    else {
+        SDLTest_AssertCheck(power.state == RETRO_POWERSTATE_UNKNOWN && power.seconds == 1234 && power.percent == 77,
+            "An unknown power state leaves the struct untouched");
+    }
+
+    SDL_Libretro_Destroy(lr);
+    SDL_Libretro_active = prevActive;
+    return TEST_COMPLETED;
 }
 
 static void RETRO_CALLCONV test_ProcAddressFunction(void) {}
@@ -1317,6 +1381,17 @@ static int SDLCALL test_PerfInterface(void *arg) {
         perf.perf_start(NULL);
         perf.perf_stop(NULL);
         perf.perf_log();
+
+        // A counter that doesn't fit in the registry is still marked
+        // registered, so the core doesn't register it again on every call.
+        static struct retro_perf_counter extra[SDL_arraysize(lr->core.perfCounters) + 1];
+        SDL_memset(extra, 0, sizeof(extra));
+        for (size_t i = 0; i < SDL_arraysize(extra); i++) {
+            extra[i].ident = "extra";
+            perf.perf_register(&extra[i]);
+        }
+        SDLTest_AssertCheck(lr->core.perfCounterCount == SDL_arraysize(lr->core.perfCounters), "The registry is full");
+        SDLTest_AssertCheck(extra[SDL_arraysize(extra) - 1].registered, "A dropped counter is marked registered");
     }
 
     SDL_Libretro_Destroy(lr);
@@ -4964,6 +5039,72 @@ static bool SDLCALL test_EventsFilterClaim(void* userdata, SDL_Event* event) {
     return true;
 }
 
+/* Unhandled commands reach the application on every call, but are only warned about once. */
+static int SDLCALL test_EventsUnhandled(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_Init(SDL_INIT_EVENTS);
+    SDL_Libretro* prevActive = SDL_Libretro_active;
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDL_Libretro_active = lr;
+    const Uint32 cameraEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE);
+    const Uint32 achievementsEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS);
+    const unsigned warned = lr->core.unhandledEnvCount;
+
+    // A command probed repeatedly is recorded for its warning once, and
+    // pushes an event each time.
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    int payload = 7;
+    for (int i = 0; i < 3; i++) {
+        SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload) == false,
+            "An unwatched command reports unhandled");
+    }
+    SDLTest_AssertCheck(lr->core.unhandledEnvCount == warned + 1, "The command is recorded once, got %u", lr->core.unhandledEnvCount - warned);
+    SDLTest_AssertCheck(test_DrainEvents(cameraEvent, NULL) == 3, "Each call pushes an event");
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE, &payload) == false &&
+        lr->core.unhandledEnvCount == warned + 2, "Another command is recorded on its own");
+
+    // A full record stops the warnings without losing the events.
+    for (unsigned i = 0; i < SDL_arraysize(lr->core.unhandledEnv) + 4; i++) {
+        SDL_Libretro_EnvironmentCallback(0x300 + i, NULL);
+    }
+    SDLTest_AssertCheck(lr->core.unhandledEnvCount == SDL_arraysize(lr->core.unhandledEnv), "The record stops at its capacity");
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    // Achievements support is announced by most cores, so it's never
+    // recorded for a warning, but a watch can still implement it.
+    lr->core.unhandledEnvCount = 0;
+    bool supported = true;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &supported) == false,
+        "Unwatched achievements support reports unhandled");
+    SDLTest_AssertCheck(lr->core.unhandledEnvCount == 0, "Achievements support isn't warned about");
+    SDL_Event received;
+    SDL_zero(received);
+    SDLTest_AssertCheck(test_DrainEvents(achievementsEvent, &received) == 1 && received.user.data2 == &supported,
+        "Achievements support is pushed as an event with the core's data");
+    SDL_AddEventWatch(test_EventsWatch, (void*)(uintptr_t)achievementsEvent);
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &supported) == true,
+        "A watch implements achievements support");
+    SDL_RemoveEventWatch(test_EventsWatch, (void*)(uintptr_t)achievementsEvent);
+
+    // Unloading the core clears the record, so the next core warns afresh.
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload);
+    SDLTest_AssertCheck(lr->core.unhandledEnvCount == 1, "The command is recorded again");
+    SDL_Libretro_UnloadCore(lr);
+    SDLTest_AssertCheck(lr->core.unhandledEnvCount == 0, "Unloading the core clears the record");
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_Libretro_Destroy(lr);
+    SDL_Libretro_active = prevActive;
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_EventRange(void *arg) {
     (void)arg;
 
@@ -6365,6 +6506,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_OptionValuesFull,  "An option can use every value slot"),
     LIBRETRO_TEST_CASE(test_SerializationQuirks, "SET_SERIALIZATION_QUIRKS and _2 are handled alike"),
     LIBRETRO_TEST_CASE(test_GetOverscan, "GET_OVERSCAN reports overscan is cropped"),
+    LIBRETRO_TEST_CASE(test_EnvironmentQueries, "Preferred HW render and device power follow libretro.h"),
     LIBRETRO_TEST_CASE(test_ProcAddress, "SET_PROC_ADDRESS_CALLBACK backs GetProcAddress"),
     LIBRETRO_TEST_CASE(test_OptionReregister, "Re-registering an option updates it"),
     LIBRETRO_TEST_CASE(test_CategoryReregister, "Re-registering a category updates it"),
@@ -6424,6 +6566,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_VFSTruncate,      "VFS truncate keeps the handle usable"),
     LIBRETRO_TEST_CASE(test_SetVFS,           "SetVFS overrides and PhysFS_Init routing"),
     LIBRETRO_TEST_CASE(test_Events,           "SDL event pushes: env dispatch, watches, and lifecycle"),
+    LIBRETRO_TEST_CASE(test_EventsUnhandled,  "Unhandled env commands warn once and stay claimable"),
     LIBRETRO_TEST_CASE(test_EventRange,       "Create reserves the SDL_EVENT_LIBRETRO range"),
 #ifdef SDL_LIBRETRO_ENABLE_MENU
     LIBRETRO_TEST_CASE(test_Menu,             "Menu create/toggle/update/render lifecycle"),
