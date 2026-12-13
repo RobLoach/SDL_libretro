@@ -1242,18 +1242,14 @@ static void SDL_Libretro_MenuBuildWidgets(SDL_LibretroMenu* menu) {
  * and builds the menu pages. The menu starts closed, but
  * SDL_Libretro_UpdateMenu() opens it whenever no game is running.
  *
- * The config is read here, once, so call SDL_Libretro_InitConfig() first:
- * a menu created before it starts from the defaults, and saves them over the
- * saved theme, UI scale and hotkeys when a menu setting changes.
- *
  * Requires the implementation to be compiled with SDL_LIBRETRO_ENABLE_MENU.
  * Each frame, route events through SDL_Libretro_HandleMenuEvent(), then call
  * SDL_Libretro_UpdateMenu() and SDL_Libretro_RenderMenu() after rendering the
  * game and before presenting.
  *
- * @param lr the libretro context. SDL_Libretro_InitConfig(), when the config
- *           is used, and SDL_Libretro_SetRenderer() must have been called on
- *           it first, and it must outlive the menu.
+ * @param lr the libretro context. SDL_Libretro_SetRenderer() must have been
+ *           called on it first, and it must outlive the menu. The menu's saved
+ *           settings are read here, so call SDL_Libretro_InitConfig() first.
  * @returns the new menu, or NULL on failure; call SDL_GetError() for more
  *          information. Free it with SDL_Libretro_DestroyMenu().
  *

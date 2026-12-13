@@ -104,12 +104,8 @@
             // Nothing started, so undo the setup and let embed() be retried.
             script.remove();
             canvas.remove();
-            if (global.Module === handle.module) {
-                global.Module = undefined;
-            }
-            if (current === handle) {
-                current = null;
-            }
+            global.Module = undefined;
+            current = null;
             var error = new Error('SDL_libretro.embed: failed to load ' + script.src);
             if (options.onError) {
                 options.onError(error);

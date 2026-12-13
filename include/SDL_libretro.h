@@ -158,7 +158,7 @@ void SDL_Libretro_SetLanguage(SDL_Libretro* lr, int language);
  */
 int SDL_Libretro_GetLanguage(const SDL_Libretro* lr);
 
-// Config. Initialize it before SDL_Libretro_LoadCore() and SDL_Libretro_CreateMenu(), which read their saved settings from it.
+// Config
 
 bool SDL_Libretro_InitConfig(SDL_Libretro* lr, const char* org, const char* app);
 bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file);
