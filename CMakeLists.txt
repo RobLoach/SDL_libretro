@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.21)
+
+# The version comes from the SDL_LIBRETRO_*_VERSION macros in the header.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/include/SDL_libretro.h" SDL_LIBRETRO_VERSION
+    REGEX "^#define SDL_LIBRETRO_(MAJOR|MINOR|MICRO)_VERSION ")
+list(TRANSFORM SDL_LIBRETRO_VERSION REPLACE ".* " "")
+list(JOIN SDL_LIBRETRO_VERSION "." SDL_LIBRETRO_VERSION)
+
 project(SDL_libretro
-    VERSION 0.2.0
+    VERSION ${SDL_LIBRETRO_VERSION}
     LANGUAGES C
     DESCRIPTION "SDL3-based libretro frontend library"
 )
@@ -18,29 +25,8 @@ foreach(SDL_LIBRETRO_VENDOR_FILE
     endif()
 endforeach()
 
-# include/SDL_libretro.h carries its own copy of the version; keep the two
-# from drifting apart.
-file(STRINGS "${PROJECT_SOURCE_DIR}/include/SDL_libretro.h" SDL_LIBRETRO_VERSION_LINES
-    REGEX "^#define SDL_LIBRETRO_(MAJOR|MINOR|MICRO)_VERSION[ \t]+[0-9]+")
-set(SDL_LIBRETRO_HEADER_VERSION "")
-foreach(SDL_LIBRETRO_VERSION_PART MAJOR MINOR MICRO)
-    set(SDL_LIBRETRO_VERSION_NUMBER "?")
-    foreach(SDL_LIBRETRO_VERSION_LINE IN LISTS SDL_LIBRETRO_VERSION_LINES)
-        if(SDL_LIBRETRO_VERSION_LINE MATCHES "^#define SDL_LIBRETRO_${SDL_LIBRETRO_VERSION_PART}_VERSION[ \t]+([0-9]+)")
-            set(SDL_LIBRETRO_VERSION_NUMBER "${CMAKE_MATCH_1}")
-        endif()
-    endforeach()
-    list(APPEND SDL_LIBRETRO_HEADER_VERSION "${SDL_LIBRETRO_VERSION_NUMBER}")
-endforeach()
-list(JOIN SDL_LIBRETRO_HEADER_VERSION "." SDL_LIBRETRO_HEADER_VERSION)
-if(NOT SDL_LIBRETRO_HEADER_VERSION STREQUAL PROJECT_VERSION)
-    message(FATAL_ERROR "Version mismatch: CMakeLists.txt has ${PROJECT_VERSION}, but the "
-        "SDL_LIBRETRO_*_VERSION macros in include/SDL_libretro.h give ${SDL_LIBRETRO_HEADER_VERSION}. "
-        "Update both, along with PROJECT_NUMBER in .Doxyfile.")
-endif()
-
 # SDL 3.4 is the minimum: the library uses SDL_SavePNG() and
-# SDL_SCALEMODE_PIXELART. Keep the version in step with cmake/FindSDL3.cmake,
+# SDL_SCALEMODE_PIXELART. Keep the version in step with
 # cmake/SDL_libretroConfig.cmake.in and the check in include/SDL_libretro.h.
 find_package(SDL3 3.4 REQUIRED)
 
