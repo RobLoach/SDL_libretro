@@ -3692,10 +3692,10 @@ static int SDLCALL test_PathHelpers(void *arg) {
 
     // Content identity uses the same split.
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL, NULL);
+    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL, NULL, NULL);
     SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && SDL_strcmp(lr->core.contentDir, "C:/roms") == 0 && SDL_strcmp(lr->core.contentExt, "gb") == 0,
         "Mixed separators identity, got '%s' in '%s' (%s)", lr->core.contentName, lr->core.contentDir, lr->core.contentExt);
-    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL, NULL);
+    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL, NULL, NULL);
     SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && lr->core.contentExt[0] == '\0',
         "Extensionless content under a dotted directory, got '%s' (%s)", lr->core.contentName, lr->core.contentExt);
     SDL_memset(&lr->core, 0, sizeof(lr->core));
