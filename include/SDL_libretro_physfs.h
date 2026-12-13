@@ -609,6 +609,8 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
  * The content is named after the archive, not the file inside it, so the save
  * files (see SDL_Libretro_GetSavePath()) of two archives that hold a file of
  * the same name stay apart. The content extension is still the inner file's.
+ * SRAM and menu save states left under the inner file's name still load when
+ * the archive has none of its own.
  *
  * The raw .zip is handed over unextracted instead when the loaded core reports
  * block_extract or lists "zip" in its valid extensions, or, with no core
