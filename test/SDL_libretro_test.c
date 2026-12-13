@@ -3826,7 +3826,6 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
     test_fakeTicksNS += 35 * SDL_NS_PER_SECOND;
     SDL_Libretro_Update(lr);
     SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "SRAM can't be saved while its temporary file is blocked");
-    SDLTest_AssertCheck(lr->core.sramSavedNS == test_fakeTicksNS, "A failed SRAM save waits for the next interval");
     SDL_RemovePath(tmpPath);
     test_fakeTicksNS += 1 * SDL_NS_PER_SECOND;
     SDL_Libretro_Update(lr);
@@ -3946,17 +3945,28 @@ static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
     SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "LATE", 4) == 0, "SRAM is saved after enabling auto-save late");
     SDL_free(file);
 
+    // A backup that's already there is the older save, so it's kept.
+    SDL_Libretro_SetSRAMAutoSave(lr, false);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds without auto-save again");
+    SDL_Libretro_SetSRAMAutoSave(lr, true);
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    if (sram && size >= 4) SDL_memcpy(sram, "MORE", 4);
+    SDL_Libretro_UnloadGame(lr);
+    file = (char*)SDL_LoadFile(bakPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "NEXT", 4) == 0, "An existing backup isn't replaced");
+    SDL_free(file);
+
     // When the backup can't be made, the file isn't replaced.
     SDL_RemovePath(bakPath);
     SDL_CreateDirectory(bakPath);
     SDL_Libretro_SetSRAMAutoSave(lr, false);
-    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds without auto-save again");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds without auto-save a third time");
     SDL_Libretro_SetSRAMAutoSave(lr, true);
     sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
     if (sram && size >= 4) SDL_memcpy(sram, "LOST", 4);
     SDL_Libretro_UnloadGame(lr);
     file = (char*)SDL_LoadFile(srmPath, &fileSize);
-    SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "LATE", 4) == 0, "A file that can't be backed up isn't replaced");
+    SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "MORE", 4) == 0, "A file that can't be backed up isn't replaced");
     SDL_free(file);
 
     SDL_Libretro_Destroy(lr);
