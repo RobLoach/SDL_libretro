@@ -3860,6 +3860,28 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
     sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
     SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "NEW!", 4) == 0, "The archive's save is preferred over the older one");
     SDL_Libretro_UnloadGame(lr);
+
+    // An older save that only loads in part isn't the file that's written, so
+    // it's left as it is rather than backed up.
+    char legacyBig[100], backupPath[1024];
+    SDL_memset(legacyBig, 'L', sizeof(legacyBig));
+    SDL_RemovePath(archivePath);
+    SDL_SaveFile(legacyPath, legacyBig, sizeof(legacyBig));
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds a third time");
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && size < sizeof(legacyBig) && sram[0] == 'L', "The start of an oversized older save loaded");
+    if (sram && size >= 4) SDL_memcpy(sram, "PART", 4);
+    SDL_Libretro_UnloadGame(lr);
+    file = (char*)SDL_LoadFile(legacyPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize == sizeof(legacyBig) && SDL_memcmp(file, legacyBig, sizeof(legacyBig)) == 0, "The oversized older save is left as it was");
+    SDL_free(file);
+    file = (char*)SDL_LoadFile(archivePath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize == size && SDL_memcmp(file, "PART", 4) == 0, "SRAM is saved under the archive's name instead");
+    SDL_free(file);
+    SDL_snprintf(backupPath, sizeof(backupPath), "%s.bak", archivePath);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(backupPath, NULL), "No backup under the archive's name");
+    SDL_snprintf(backupPath, sizeof(backupPath), "%s.bak", legacyPath);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(backupPath, NULL), "No backup of the older save");
     SDL_Libretro_PhysFS_Quit(lr);
     SDL_RemovePath(legacyPath);
     SDL_RemovePath(archivePath);
