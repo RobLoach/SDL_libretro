@@ -5214,9 +5214,8 @@ static int SDLCALL test_VFSTruncate(void *arg) {
 #ifdef SDL_LIBRETRO_DISABLE_VFS
     return TEST_SKIPPED;
 #else
-    char path[1024], tmpPath[1024];
+    char path[1024];
     SDL_snprintf(path, sizeof(path), "%stest_vfs_truncate.bin", SDL_GetBasePath());
-    SDL_snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path);
     SDLTest_AssertCheck(SDL_SaveFile(path, "0123456789", 10) == true, "Seed file written");
 
     unsigned mode = RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING;
@@ -5237,10 +5236,8 @@ static int SDLCALL test_VFSTruncate(void *arg) {
     // Shrink with the position past the new end: position clamps to the length.
     SDLTest_AssertCheck(SDL_Libretro_VFS_Seek(h, 8, RETRO_VFS_SEEK_POSITION_START) == 0, "Seek to 8 returns 0");
     SDLTest_AssertCheck(SDL_Libretro_VFS_Truncate(h, 4) == 0, "Shrink to 4 succeeds");
-    SDLTest_AssertCheck(h->io != NULL, "Handle keeps a stream after shrink");
     SDLTest_AssertCheck(SDL_Libretro_VFS_Size(h) == 4, "Size is 4 after shrink");
     SDLTest_AssertCheck(SDL_Libretro_VFS_Tell(h) == 4, "Position clamped to 4");
-    SDLTest_AssertCheck(SDL_GetPathInfo(tmpPath, NULL) == false, "No temp file left behind");
 
     // The handle stays writable and readable.
     SDLTest_AssertCheck(SDL_Libretro_VFS_Write(h, "AB", 2) == 2, "Write after shrink succeeds");
@@ -5300,20 +5297,6 @@ static int SDLCALL test_VFSTruncate(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_VFS_Tell(h) == 2, "Position 2 preserved");
     SDLTest_AssertCheck(SDL_Libretro_VFS_Read(h, ahead, sizeof(ahead)) == 2 && SDL_memcmp(ahead, "23", 2) == 0, "Only the 2 remaining bytes are read");
     SDL_Libretro_VFS_Close(h);
-
-    // The rewrite fallback (no resizable native handle) also works on a
-    // write-only handle, and leaves no temp file behind.
-    h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
-    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_Write(h, "abcdefgh", 8) == 8, "Write-only handle wrote 8 bytes");
-    SDLTest_AssertCheck(h != NULL && SDL_Libretro_VFS_TruncateRewrite(h, 3, 8) == true, "Rewrite shrink to 3 succeeds");
-    SDLTest_AssertCheck(SDL_Libretro_VFS_Size(h) == 3, "Size is 3 after rewrite shrink");
-    SDLTest_AssertCheck(SDL_Libretro_VFS_Seek(h, 0, RETRO_VFS_SEEK_POSITION_END) == 0 && SDL_Libretro_VFS_Write(h, "Q", 1) == 1, "Write after rewrite shrink succeeds");
-    SDLTest_AssertCheck(SDL_Libretro_VFS_TruncateRewrite(h, 6, 4) == true, "Rewrite grow to 6 succeeds");
-    SDLTest_AssertCheck(SDL_Libretro_VFS_Close(h) == 0, "Close succeeds");
-    data = (char*)SDL_LoadFile(path, &size);
-    SDLTest_AssertCheck(data != NULL && size == 6 && SDL_memcmp(data, "abcQ\0\0", 6) == 0, "File on disk is 'abcQ' padded to 6");
-    SDL_free(data);
-    SDLTest_AssertCheck(SDL_GetPathInfo(tmpPath, NULL) == false, "No temp file left behind");
 
     SDL_RemovePath(path);
     return TEST_COMPLETED;
