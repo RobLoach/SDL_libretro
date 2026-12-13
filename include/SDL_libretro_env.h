@@ -1290,13 +1290,14 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             // No VFS to hand out (SDL_LIBRETRO_DISABLE_VFS without a custom one set).
             if (!lr->vfs_interface.open) return false;
             struct retro_vfs_interface_info* info = (struct retro_vfs_interface_info*)data;
-            if (info->required_interface_version > 4) {
+            uint32_t version = SDL_Libretro_VFS_Version(&lr->vfs_interface);
+            if (info->required_interface_version > version) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] GET_VFS_INTERFACE: unsupported required_interface_version %u", info->required_interface_version);
                 return false;
             }
 
             // Let the core know which version of the VFS we support.
-            info->required_interface_version = 4;
+            info->required_interface_version = version;
             info->iface = &lr->vfs_interface;
             lr->core.usedVFS = true;
             return true;
