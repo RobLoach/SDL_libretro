@@ -168,12 +168,16 @@ void SDL_Libretro_Destroy(SDL_Libretro* lr) {
 /**
  * Retrieve the core path based on its core name from the library.
  *
+ * The name is compared as-is, so names containing a dot or a separator
+ * ("MAME 2003 (0.78)") are found too. A NULL return means the caller should
+ * treat `coreName` as a path.
+ *
  * @param lr the libretro context.
  * @param coreName the name of the core to retrieve the path for.
- * @returns the path to the core, or NULL if it wasn't found or the coreName is a path. When several cores share a name, the first in sorted order wins.
+ * @returns the path to the core, or NULL if no core in the library has that name. When several cores share a name, the first in sorted order wins.
  */
 static const char* SDL_Libretro_GetCorePathFromName(const SDL_Libretro* lr, const char* coreName) {
-    if (!lr || !coreName || !lr->coreLibrary || SDL_strrchr(coreName, '.') != NULL) {
+    if (!lr || !coreName || !lr->coreLibrary) {
         return NULL;
     }
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
@@ -192,7 +196,7 @@ static const char* SDL_Libretro_GetCorePathFromName(const SDL_Libretro* lr, cons
  * thread.
  *
  * @param lr the libretro context.
- * @param core Either the path to the core to load, or a name of the core within the core directory.
+ * @param core Either the path to the core to load, or a name of the core within the core directory. A name in the core library is tried first.
  * @returns true when the core was loaded and initialized, false on invalid arguments, when another context already has a core loaded, or when the core fails to load; call SDL_GetError() for more information.
  *
  * @see SDL_Libretro_Create()
@@ -220,7 +224,7 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to create system directory '%s': %s", lr->systemDirectory, SDL_GetError());
     }
 
-    // If the corePath is just a name, see if it lives in the loaded coreLibrary.
+    // See if it names a core in the loaded coreLibrary; otherwise it's a path.
     const char* path = SDL_Libretro_GetCorePathFromName(lr, core);
     if (path) {
         core = path;
@@ -366,6 +370,19 @@ bool SDL_Libretro_IsCoreReady(const SDL_Libretro* lr) {
 }
 
 /**
+ * @internal
+ * The base name of a path: what follows its last '/' or '\\', whichever comes
+ * last, or the whole path when it has no separator.
+ */
+static const char* SDL_Libretro_GetBaseName(const char* path) {
+    const char* base = path;
+    for (const char* p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    return base;
+}
+
+/**
  * Copy the file name portion of a path into a caller-provided buffer.
  *
  * The leading directory components and (optionally) the trailing extension are stripped. Useful for deriving save/state file names from a content path.
@@ -374,7 +391,7 @@ bool SDL_Libretro_IsCoreReady(const SDL_Libretro* lr) {
  * @param dstSize the size of `dst` in bytes.
  * @param path the source path, may be NULL.
  * @param withExtension if true, keep the file extension; if false, strip it.
- * @returns the length of the resulting string in `dst`, excluding the null terminator (0 on invalid arguments).
+ * @returns the length of the file name, excluding the null terminator (0 on invalid arguments). Like SDL_strlcpy(), this is the length needed, so a return value >= `dstSize` means `dst` was truncated.
  */
 size_t SDL_Libretro_GetFileName(char* dst, size_t dstSize, const char* path, bool withExtension) {
     if (!dst || dstSize == 0) return 0;
@@ -382,26 +399,29 @@ size_t SDL_Libretro_GetFileName(char* dst, size_t dstSize, const char* path, boo
     if (!path) return 0;
 
     // Skip past the last path separator to the base name.
-    const char* base = SDL_strrchr(path, '/');
-    if (!base) base = SDL_strrchr(path, '\\');
-    base = base ? base + 1 : path;
+    const char* base = SDL_Libretro_GetBaseName(path);
+    size_t len = SDL_strlen(base);
 
-    SDL_strlcpy(dst, base, dstSize);
-
+    // Find the extension in the source, so a truncated copy can't lose the wrong part.
     if (!withExtension) {
-        char* dot = SDL_strrchr(dst, '.');
-        if (dot) *dot = '\0';
+        const char* dot = SDL_strrchr(base, '.');
+        if (dot) len = (size_t)(dot - base);
     }
 
-    return SDL_strlen(dst);
+    size_t copy = len < dstSize ? len : dstSize - 1;
+    SDL_memcpy(dst, base, copy);
+    dst[copy] = '\0';
+
+    return len;
 }
 
 /**
  * @internal
- * The extension of a path, without the dot ("" if none).
+ * The extension of a path, without the dot ("" if none). Only the base name
+ * is searched, so a dot in a directory name is not an extension.
  */
 static const char* SDL_Libretro_GetExtension(const char* path) {
-    const char* dot = SDL_strrchr(path, '.');
+    const char* dot = SDL_strrchr(SDL_Libretro_GetBaseName(path), '.');
     return dot ? dot + 1 : "";
 }
 
@@ -431,13 +451,15 @@ static bool SDL_Libretro_FolderInList(const char* path, const char* pipeList) {
 /**
  * Build a path in the save directory for the currently loaded content.
  *
+ * The content name defaults to the core's name once a core is loaded, so this also works before a game is loaded and for cores running without content.
+ *
  * Produces "<saveDirectory>/<contentName><extension>" (or just "<contentName><extension>" when no save directory is set). Handy for deriving SRAM (".srm"), RTC (".rtc"), or save-state (".state") file names without hardcoding them.
  *
  * @param lr the libretro context.
  * @param extension the extension to append, including the dot (NULL or "" for none).
  * @param dst the destination buffer (always null-terminated when dstSize > 0).
  * @param dstSize the size of `dst` in bytes.
- * @returns the length of the resulting string, or 0 if no content is loaded or on invalid arguments.
+ * @returns the length of the resulting string, or 0 if no core is loaded, on invalid arguments, or when the path does not fit in `dst` (`dst` is then empty); call SDL_GetError() for more information on the latter.
  */
 size_t SDL_Libretro_GetSavePath(const SDL_Libretro* lr, const char* extension, char* dst, size_t dstSize) {
     if (!dst || dstSize == 0) return 0;
@@ -448,14 +470,22 @@ size_t SDL_Libretro_GetSavePath(const SDL_Libretro* lr, const char* extension, c
         extension = "";
     }
 
+    int len;
     if (lr->saveDirectory[0] != '\0') {
-        SDL_snprintf(dst, dstSize, "%s/%s%s", lr->saveDirectory, lr->core.contentName, extension);
+        len = SDL_snprintf(dst, dstSize, "%s/%s%s", lr->saveDirectory, lr->core.contentName, extension);
     }
     else {
-        SDL_snprintf(dst, dstSize, "%s%s", lr->core.contentName, extension);
+        len = SDL_snprintf(dst, dstSize, "%s%s", lr->core.contentName, extension);
     }
 
-    return SDL_strlen(dst);
+    // A truncated path would name the wrong file, so fail instead.
+    if (len < 0 || (size_t)len >= dstSize) {
+        dst[0] = '\0';
+        SDL_SetError("[SDL_Libretro] Save path is too long");
+        return 0;
+    }
+
+    return (size_t)len;
 }
 
 /**
@@ -638,11 +668,9 @@ static void SDL_Libretro_FillGameInfoExt(struct retro_game_info_ext* entry, cons
     entry->ext = ext;
 
     SDL_strlcpy(buffer, path, sizeof(buffer));
-    char* sep = SDL_strrchr(buffer, '/');
-    char* backslash = SDL_strrchr(buffer, '\\');
-    if (!sep || (backslash && backslash > sep)) sep = backslash;
-    if (sep)
-        *sep = '\0';
+    char* base = (char*)SDL_Libretro_GetBaseName(buffer);
+    if (base > buffer)
+        base[-1] = '\0';
     else
         buffer[0] = '\0';
     entry->dir = SDL_strdup(buffer);
@@ -719,10 +747,9 @@ static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char*
 
     // Directory containing the content file.
     SDL_strlcpy(lr->core.contentDir, identityPath, sizeof(lr->core.contentDir));
-    char* sep = SDL_strrchr(lr->core.contentDir, '/');
-    if (!sep) sep = SDL_strrchr(lr->core.contentDir, '\\');
-    if (sep)
-        *sep = '\0';
+    char* base = (char*)SDL_Libretro_GetBaseName(lr->core.contentDir);
+    if (base > lr->core.contentDir)
+        base[-1] = '\0';
     else
         lr->core.contentDir[0] = '\0';
 
@@ -1481,12 +1508,12 @@ bool SDL_Libretro_IsGameReady(const SDL_Libretro* lr) {
  * supports_no_game flag in its .info file.
  *
  * @param lr the libretro context.
- * @returns false when the loaded core can start without content, true otherwise (including when no core is loaded).
+ * @returns false when the loaded core can start without content, true otherwise (including when no core is loaded or lr is NULL).
  *
  * @see SDL_Libretro_LoadGame()
  */
 bool SDL_Libretro_IsGameRequired(const SDL_Libretro* lr) {
-    return lr && !lr->core.supportNoGame;
+    return !lr || !lr->core.supportNoGame;
 }
 
 /**
