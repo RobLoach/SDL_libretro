@@ -2806,6 +2806,55 @@ static int SDLCALL test_PhysFSLoadGameZip(void *arg) {
 #endif
 }
 
+#ifdef TEST_CONTENT_7Z_PATH
+static int SDLCALL test_PhysFSLoadGame7z(void *arg) {
+#if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_PATH)
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetRenderer(lr, renderer);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+
+    // Any archive type PhysFS can mount loads like a .zip, through the plain
+    // SDL_Libretro_LoadGame() too.
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_7Z_PATH) == true,
+        "LoadGame succeeds with a 7z");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "Game ready after 7z load");
+    SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_CONTENT_7Z_PATH) == 0,
+        "The 7z was mounted, got '%s'", lr->physfsMountSource);
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "txt") == 0,
+        "Content extension is the file inside the 7z, got '%s'", SDL_Libretro_GetContentExtension(lr));
+
+    // The core received the file's bytes, not the archive's.
+    size_t expectedSize = 0;
+    unsigned char* expected = (unsigned char*)SDL_LoadFile(TEST_CONTENT_PATH, &expectedSize);
+    size_t sramSize = 0;
+    const unsigned char* sram = (const unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &sramSize);
+    SDLTest_AssertCheck(expected != NULL && sram != NULL && sramSize >= expectedSize, "SAVE_RAM and expected content available");
+    if (expected && sram && sramSize >= expectedSize) {
+        SDLTest_AssertCheck(SDL_memcmp(sram, expected, expectedSize) == 0, "Extracted bytes reached the core");
+    }
+    SDL_free(expected);
+
+    SDL_Libretro_Update(lr);
+    SDL_Libretro_Update(lr);
+
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDL_Libretro_Destroy(lr);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+#endif
+
 static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
 #if !defined(TEST_CORE_PATH) || !defined(TEST_FULLPATH_ZIP_PATH) || !defined(TEST_CONTENT_PATH)
     SDLTest_AssertCheck(false, "TEST_CORE_PATH, TEST_FULLPATH_ZIP_PATH, or TEST_CONTENT_PATH not defined");
@@ -2847,6 +2896,20 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
         SDLTest_AssertCheck(probe[17] == 0, "Core received a path, not a data buffer");
     }
 
+    // A full-path core is handed a file, not an archive: GET_GAME_INFO_EXT
+    // names the content after that file, whatever the save files are called.
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        SDLTest_AssertCheck(ext->file_in_archive == false && ext->archive_path == NULL && ext->archive_file == NULL,
+            "No archive reported to a full-path core");
+        SDLTest_AssertCheck(ext->full_path != NULL && SDL_strcmp(ext->full_path, lr->core.contentPath) == 0,
+            "full_path is the path the core was handed");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "game") == 0,
+            "name is the content file's base name, got '%s'", ext->name ? ext->name : "(null)");
+    }
+
     // The core read the virtual path through the VFS; the bytes match the
     // file that was zipped up.
     size_t expectedSize = 0;
@@ -2858,6 +2921,65 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
         SDLTest_AssertCheck(SDL_memcmp(sram, expected, expectedSize) == 0, "Core read the zipped file via the PhysFS VFS");
     }
     SDL_free(expected);
+
+    // A mode with neither READ nor WRITE opens nothing, not even from the archive.
+    SDLTest_AssertCheck(lr->vfs_interface.open(lr->core.contentPath, 0, 0) == NULL,
+        "PhysFS VFS open without READ or WRITE fails");
+
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDL_Libretro_Destroy(lr);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
+static int SDLCALL test_PhysFSForeignMount(void *arg) {
+#if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_ZIP_PATH)
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_ZIP_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetRenderer(lr, renderer);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+
+    // The application (or another context) has the archive mounted already.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
+    SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, "app", true) == true, "Application mounts the zip");
+
+    // PhysFS would report success without mounting anything: the load fails,
+    // frees the stream's buffer, and leaves the application's mount alone.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame_IO(lr, SDL_IOFromFile(TEST_CONTENT_ZIP_PATH, "rb"), TEST_CONTENT_ZIP_PATH, true) == false,
+        "PhysFS_LoadGame_IO fails for an archive mounted by someone else");
+    SDLTest_AssertCheck(SDL_strstr(SDL_GetError(), "already mounted") != NULL, "Error names the cause, got '%s'", SDL_GetError());
+    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "The foreign mount is not recorded as the context's");
+    SDLTest_AssertCheck(SDL_PhysFS_GetMountPoint(TEST_CONTENT_ZIP_PATH) != NULL, "The application's mount survives a stream load");
+
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_CONTENT_ZIP_PATH) == false,
+        "PhysFS_LoadGame fails for an archive mounted by someone else");
+    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "The foreign mount is still not recorded");
+    SDLTest_AssertCheck(SDL_PhysFS_GetMountPoint(TEST_CONTENT_ZIP_PATH) != NULL, "The application's mount survives a path load");
+
+#ifdef SDL_LIBRETRO_ENABLE_MENU
+    // The menu's peek doesn't unmount it either.
+    char inner[SDL_LIBRETRO_MAX_PATH];
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_PeekContent(lr, TEST_CONTENT_ZIP_PATH, "", inner, sizeof(inner)) == false,
+        "PeekContent leaves an archive mounted by someone else alone");
+    SDLTest_AssertCheck(SDL_PhysFS_GetMountPoint(TEST_CONTENT_ZIP_PATH) != NULL, "The application's mount survives a peek");
+#endif
+
+    // Once the application lets go of it, the archive loads as usual.
+    SDLTest_AssertCheck(SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH) == true, "Application unmounts the zip");
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_CONTENT_ZIP_PATH) == true,
+        "PhysFS_LoadGame succeeds once the archive is free");
+    SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_CONTENT_ZIP_PATH) == 0,
+        "Mount source is the zip, got '%s'", lr->physfsMountSource);
 
     SDL_Libretro_PhysFS_Quit(lr);
     SDL_Libretro_Destroy(lr);
@@ -2929,6 +3051,20 @@ static int SDLCALL test_PhysFSNonZip(void *arg) {
         "PhysFS_LoadGame passes non-zip content through");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "txt") == 0,
         "Content extension is 'txt', got '%s'", SDL_Libretro_GetContentExtension(lr));
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        SDLTest_AssertCheck(ext->file_in_archive == false && ext->archive_path == NULL && ext->archive_file == NULL,
+            "No archive reported for plain content");
+        SDLTest_AssertCheck(ext->full_path != NULL && SDL_strcmp(ext->full_path, TEST_CONTENT_PATH) == 0,
+            "full_path is the content file, got '%s'", ext->full_path ? ext->full_path : "(null)");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "test_content") == 0,
+            "name is the content file's base name, got '%s'", ext->name ? ext->name : "(null)");
+        SDLTest_AssertCheck(ext->dir != NULL && SDL_strncmp(ext->dir, TEST_CONTENT_PATH, SDL_strlen(ext->dir)) == 0 &&
+            SDL_strcmp(TEST_CONTENT_PATH + SDL_strlen(ext->dir), "/test_content.txt") == 0,
+            "dir is the content file's directory, got '%s'", ext->dir ? ext->dir : "(null)");
+    }
     SDL_Libretro_UnloadGame(lr);
 
     // So does a content-less load.
@@ -2974,6 +3110,18 @@ static int SDLCALL test_PhysFSLoadGameIO(void *arg) {
     SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_CONTENT_ZIP_PATH) == 0,
         "Mount source is the stream's path, got '%s'", lr->physfsMountSource);
 
+    // An archive read from a stream may not exist on disk, so the core isn't
+    // pointed at one.
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        SDLTest_AssertCheck(ext->file_in_archive == false && ext->archive_path == NULL && ext->archive_file == NULL,
+            "No archive reported for a zip stream");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "test_content") == 0,
+            "name is the content file's base name, got '%s'", ext->name ? ext->name : "(null)");
+    }
+
     size_t expectedSize = 0;
     unsigned char* expected = (unsigned char*)SDL_LoadFile(TEST_CONTENT_PATH, &expectedSize);
     size_t sramSize = 0;
@@ -2994,7 +3142,7 @@ static int SDLCALL test_PhysFSLoadGameIO(void *arg) {
     SDL_free(zip);
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "vfs") == 0,
         "Content extension is the file inside the zip, got '%s'", SDL_Libretro_GetContentExtension(lr));
-    SDLTest_AssertCheck(SDL_PhysFS_Exists(lr->core.contentPath) == true,
+    SDLTest_AssertCheck(SDL_PhysFS_GetPathInfo(lr->core.contentPath, NULL) == true,
         "Content still readable from the mount after the stream is gone");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "fullpath") == 0,
         "Game name is the archive stream's, got '%s'", SDL_Libretro_GetGameName(lr));
@@ -3062,6 +3210,14 @@ static int SDLCALL test_PhysFSPickPriority(void *arg) {
         "Base-name match skips an extension the core can't load, got '%.14s'", sram ? sram : "");
 #endif
 
+#ifdef TEST_JUNK_ZIP_PATH
+    // test_junk.zip holds "__MACOSX/._zelda.txt" and "._zelda.txt", which both
+    // sort before the "zelda.txt" beside them.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_JUNK_ZIP_PATH) == true, "PhysFS_LoadGame succeeds with the junk zip");
+    sram = (const char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &sramSize);
+    SDLTest_AssertCheck(sram != NULL && sramSize >= 9 && SDL_memcmp(sram, "ROOT PICK", 9) == 0, "Content beats the macOS clutter, got '%.16s'", sram ? sram : "");
+#endif
+
     // test_disc.zip holds "data.txt" and "disc.cue"; the core supports "cue",
     // so the disc metadata must win over the plain candidate.
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_DISC_ZIP_PATH) == true,
@@ -3114,6 +3270,29 @@ static int SDLCALL test_PhysFSNestedDir(void *arg) {
             "Nested bytes reached the core, got '%.11s'", sram);
     }
 
+    // A byte-oriented core is told the content sits in an archive: named after
+    // the archive, in the archive's directory, with the file's path inside it.
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        char zipDir[1024];
+        SDL_strlcpy(zipDir, TEST_NESTED_ZIP_PATH, sizeof(zipDir));
+        char* slash = SDL_strrchr(zipDir, '/');
+        if (slash) *slash = '\0';
+        SDLTest_AssertCheck(ext->file_in_archive == true, "file_in_archive set for a zip loaded from a path");
+        SDLTest_AssertCheck(ext->archive_path != NULL && SDL_strcmp(ext->archive_path, TEST_NESTED_ZIP_PATH) == 0,
+            "archive_path is the zip, got '%s'", ext->archive_path ? ext->archive_path : "(null)");
+        SDLTest_AssertCheck(ext->archive_file != NULL && SDL_strcmp(ext->archive_file, "sub/dir/nested.txt") == 0,
+            "archive_file is the path inside the zip, got '%s'", ext->archive_file ? ext->archive_file : "(null)");
+        SDLTest_AssertCheck(ext->dir != NULL && SDL_strcmp(ext->dir, zipDir) == 0,
+            "dir is the zip's directory, got '%s'", ext->dir ? ext->dir : "(null)");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "test_nested") == 0,
+            "name is the zip's base name, got '%s'", ext->name ? ext->name : "(null)");
+        SDLTest_AssertCheck(ext->ext != NULL && SDL_strcmp(ext->ext, "txt") == 0,
+            "ext is the inner file's, got '%s'", ext->ext ? ext->ext : "(null)");
+    }
+
     SDL_Libretro_PhysFS_Quit(lr);
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
@@ -3160,6 +3339,30 @@ static int SDLCALL test_PhysFSLoadSecondZip(void *arg) {
             "Core read the second zip's file via the PhysFS VFS");
     }
 
+    // PhysFS won't unmount an archive with a file still open. The next
+    // archive must then fail to load, rather than load the stale one's files.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_CONTENT_ZIP_PATH) == true, "First zip loads again");
+    SDL_IOStream* held = SDL_PhysFS_IOFromFile(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/test_content.txt", NULL);
+    SDLTest_AssertCheck(held != NULL, "Opened a file in the mounted archive");
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_SECOND_ZIP_PATH) == false, "Loading over an archive that can't be unmounted fails");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == false, "No game is loaded after the failed load");
+    SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_CONTENT_ZIP_PATH) == 0, "The stale mount is still on record, got '%s'", lr->physfsMountSource);
+    if (held) SDL_CloseIO(held);
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_SECOND_ZIP_PATH) == true, "The next archive loads once the file is closed");
+    SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_SECOND_ZIP_PATH) == 0, "Mount source is the second zip again, got '%s'", lr->physfsMountSource);
+    sram = (const unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &sramSize);
+    SDLTest_AssertCheck(sram != NULL && sramSize >= sizeof(expected) - 1 && SDL_memcmp(sram, expected, sizeof(expected) - 1) == 0, "Core read the second zip's file, not the stale archive's");
+
+    // An archive path too long to keep on record couldn't be unmounted again.
+    char* longPath = (char*)SDL_malloc(SDL_LIBRETRO_MAX_PATH + 8);
+    if (longPath) {
+        SDL_memset(longPath, 'a', SDL_LIBRETRO_MAX_PATH);
+        SDL_strlcpy(longPath + SDL_LIBRETRO_MAX_PATH, ".zip", 8);
+        SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, longPath) == false, "An over-long archive path is rejected");
+        SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "Nothing is mounted for an over-long archive path");
+        SDL_free(longPath);
+    }
+
     SDL_Libretro_PhysFS_Quit(lr);
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
@@ -3194,24 +3397,22 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     SDLTest_AssertCheck(lr->core.usedVFS == false, "Core has not requested the VFS before load");
     SDLTest_AssertCheck(SDL_GetPathInfo(saveDir, NULL) == true, "LoadCore created the default save directory");
 
-    // A directory already sitting at the extraction's natural name must survive
-    // the load/unload cycle untouched. Clear any leftover from a crashed prior
-    // run first so the uniquified name is deterministic.
-    char tmpDir[1024], keepDir[1024], keepPath[1024], uniqueDir[1024], extractedPath[1024];
-    SDL_snprintf(tmpDir, sizeof(tmpDir), "%s/tmp", saveDir);
-    SDL_snprintf(keepDir, sizeof(keepDir), "%s/test_fullpath", tmpDir);
-    SDL_snprintf(keepPath, sizeof(keepPath), "%s/keep.txt", keepDir);
-    SDL_snprintf(uniqueDir, sizeof(uniqueDir), "%s/test_fullpath-1/", tmpDir);
-    SDL_snprintf(extractedPath, sizeof(extractedPath), "%sgame.vfs", uniqueDir);
-    SDL_Libretro_RemoveTree(uniqueDir);
-    SDL_CreateDirectory(keepDir);
-    SDLTest_AssertCheck(SDL_SaveFile(keepPath, "KEEP", 4) == true, "Pre-existing 'test_fullpath' directory created");
+    // A directory already sitting at the extraction's name was left behind by
+    // a run that didn't unload its game: it's replaced, not extracted beside.
+    char staleDir[1024], stalePath[1024], extractDir[1024], extractedPath[1024];
+    SDL_snprintf(staleDir, sizeof(staleDir), "%s/tmp/test_fullpath/stale", saveDir);
+    SDL_snprintf(stalePath, sizeof(stalePath), "%s/stale.txt", staleDir);
+    SDL_snprintf(extractDir, sizeof(extractDir), "%s/tmp/test_fullpath/", saveDir);
+    SDL_snprintf(extractedPath, sizeof(extractedPath), "%sgame.vfs", extractDir);
+    SDL_CreateDirectory(staleDir);
+    SDLTest_AssertCheck(SDL_SaveFile(stalePath, "STALE", 5) == true, "Leftover 'test_fullpath' directory created");
 
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true,
         "PhysFS_LoadGame succeeds for a full-path core that doesn't use the VFS");
     SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "Game ready after extraction load");
-    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempDir, uniqueDir) == 0,
-        "Extraction avoided the pre-existing directory: %s", lr->core.contentTempDir);
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempDir, extractDir) == 0,
+        "Extraction reused the leftover directory: %s", lr->core.contentTempDir);
+    SDLTest_AssertCheck(SDL_GetPathInfo(staleDir, NULL) == false, "Leftover files were removed");
     SDLTest_AssertCheck(SDL_GetPathInfo(extractedPath, NULL) == true, "Content was extracted to a real file, not served virtually");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "test_fullpath") == 0,
         "Game name is the archive's, got '%s'", SDL_Libretro_GetGameName(lr));
@@ -3230,14 +3431,7 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     SDL_free(expected);
 
     SDL_Libretro_UnloadGame(lr);
-    SDLTest_AssertCheck(SDL_GetPathInfo(uniqueDir, NULL) == false, "Extracted archive removed on unload");
-
-    size_t keepSize = 0;
-    char* keep = (char*)SDL_LoadFile(keepPath, &keepSize);
-    SDLTest_AssertCheck(keep != NULL && keepSize == 4 && SDL_memcmp(keep, "KEEP", 4) == 0,
-        "Pre-existing directory untouched");
-    SDL_free(keep);
-    SDL_Libretro_RemoveTree(keepDir);
+    SDLTest_AssertCheck(SDL_GetPathInfo(extractDir, NULL) == false, "Extracted archive removed on unload");
 
 #ifdef TEST_SIBLINGS_ZIP_PATH
     // Content that refers to other files in the archive finds them, like a
@@ -3354,6 +3548,69 @@ static int SDLCALL test_PhysFSBlockExtractLibrary(void *arg) {
     SDL_Libretro_Destroy(lr);
     test_RemoveCoreDir(dir);
     SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
+/* An application VFS that counts its open() and size() calls. */
+static int test_appVFSOpenCalls = 0;
+static int test_appVFSSizeCalls = 0;
+static struct retro_vfs_file_handle* test_AppVFSOpen(const char* path, unsigned mode, unsigned hints) {
+    test_appVFSOpenCalls++;
+    return SDL_Libretro_VFS_Open(path, mode, hints);
+}
+static int64_t test_AppVFSSize(struct retro_vfs_file_handle* stream) {
+    test_appVFSSizeCalls++;
+    return SDL_Libretro_VFS_Size(stream);
+}
+
+static int SDLCALL test_PhysFSKeepsAppVFS(void *arg) {
+    (void)arg;
+#if !defined(TEST_CONTENT_PATH)
+    SDLTest_AssertCheck(false, "TEST_CONTENT_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    // VFS callbacks reach the context through the active core; stand in for one.
+    SDL_Libretro* prevActive = SDL_Libretro_active;
+    SDL_Libretro_active = lr;
+    struct retro_vfs_interface app = {0};
+    app.open = test_AppVFSOpen;
+    app.size = test_AppVFSSize;
+    SDL_Libretro_SetVFS(lr, &app);
+    test_appVFSOpenCalls = 0;
+    test_appVFSSizeCalls = 0;
+
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
+    SDLTest_AssertCheck(lr->vfs_interface.open != test_AppVFSOpen, "PhysFS overrides are installed");
+
+    // Paths outside PhysFS reach the application's VFS.
+    struct retro_vfs_file_handle* h = lr->vfs_interface.open(TEST_CONTENT_PATH, RETRO_VFS_FILE_ACCESS_READ, 0);
+    SDLTest_AssertCheck(h != NULL && test_appVFSOpenCalls == 1, "Non-PhysFS open reaches the app VFS");
+    SDLTest_AssertCheck(lr->vfs_interface.size(h) > 0 && test_appVFSSizeCalls == 1, "Non-PhysFS size reaches the app VFS");
+    lr->vfs_interface.close(h);
+
+    // Files in the mount are served by PhysFS, without the application's VFS.
+    SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, SDL_LIBRETRO_PHYSFS_MOUNT_POINT, true) == true, "Zip mounted");
+    h = lr->vfs_interface.open(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/test_content.txt", RETRO_VFS_FILE_ACCESS_READ, 0);
+    SDLTest_AssertCheck(h != NULL && test_appVFSOpenCalls == 1, "PhysFS open is served from the mount");
+    SDLTest_AssertCheck(lr->vfs_interface.size(h) > 0 && test_appVFSSizeCalls == 1, "PhysFS handle size skips the app VFS");
+    SDLTest_AssertCheck(lr->vfs_interface.close(h) == 0, "PhysFS handle closes");
+    SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH);
+
+    // Quitting PhysFS restores the application's VFS.
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDLTest_AssertCheck(lr->vfs_interface.open == test_AppVFSOpen, "App open restored after PhysFS_Quit");
+    SDLTest_AssertCheck(lr->vfs_interface.size == test_AppVFSSize, "App size restored after PhysFS_Quit");
+
+    // A VFS set after PhysFS_Init replaces the overrides and survives Quit.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds again");
+    SDL_Libretro_SetVFS(lr, NULL);
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "Later VFS kept after PhysFS_Quit");
+
+    SDL_Libretro_active = prevActive;
+    SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 #endif
 }
@@ -3629,10 +3886,10 @@ static int SDLCALL test_PathHelpers(void *arg) {
 
     // Content identity uses the same split.
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL, NULL);
+    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL, NULL, NULL);
     SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && SDL_strcmp(lr->core.contentDir, "C:/roms") == 0 && SDL_strcmp(lr->core.contentExt, "gb") == 0,
         "Mixed separators identity, got '%s' in '%s' (%s)", lr->core.contentName, lr->core.contentDir, lr->core.contentExt);
-    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL, NULL);
+    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL, NULL, NULL);
     SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && lr->core.contentExt[0] == '\0',
         "Extensionless content under a dotted directory, got '%s' (%s)", lr->core.contentName, lr->core.contentExt);
     SDL_memset(&lr->core, 0, sizeof(lr->core));
@@ -5102,7 +5359,7 @@ static int SDLCALL test_SetVFS(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
     SDLTest_AssertCheck(lr->physfsReady == true, "PhysFS is ready");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open, "PhysFS_Init routes the VFS through PhysFS");
-    SDLTest_AssertCheck(lr->vfs_interface.read == SDL_Libretro_VFS_Read, "PhysFS keeps the SDL VFS for the rest");
+    SDLTest_AssertCheck(lr->vfs_interface.remove == SDL_Libretro_VFS_Remove, "PhysFS keeps the SDL VFS for the rest");
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init is safe to call again");
 
     // Files outside PhysFS fall through to the SDL VFS.
@@ -5112,9 +5369,39 @@ static int SDLCALL test_SetVFS(void *arg) {
         "PhysFS VFS opens files outside PhysFS");
     if (h) lr->vfs_interface.close(h);
 
+#ifdef TEST_CONTENT_ZIP_PATH
+    // Only the archive mount point is served out of PhysFS: a relative path
+    // that happens to match another mount falls through to the SDL VFS.
+    SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, "elsewhere", true), "Mounted an archive away from the mount point");
+    SDLTest_AssertCheck(SDL_PhysFS_GetPathInfo("elsewhere/test_content.txt", NULL), "PhysFS sees the file in the other mount");
+    SDLTest_AssertCheck(lr->vfs_interface.stat_64("elsewhere/test_content.txt", NULL) == 0, "VFS stat ignores other PhysFS mounts");
+    SDLTest_AssertCheck(lr->vfs_interface.open("elsewhere/test_content.txt", RETRO_VFS_FILE_ACCESS_READ, 0) == NULL, "VFS open ignores other PhysFS mounts");
+    SDLTest_AssertCheck(lr->vfs_interface.opendir("elsewhere", true) == NULL, "VFS opendir ignores other PhysFS mounts");
+    SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH);
+    SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, SDL_LIBRETRO_PHYSFS_MOUNT_POINT, true), "Mounted an archive at the mount point");
+    SDLTest_AssertCheck((lr->vfs_interface.stat_64(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/test_content.txt", NULL) & RETRO_VFS_STAT_IS_VALID) != 0, "VFS stat sees the mount point");
+    SDLTest_AssertCheck((lr->vfs_interface.stat_64(SDL_LIBRETRO_PHYSFS_MOUNT_POINT, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0, "VFS stat sees the mount point itself");
+    SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH);
+#endif
+
+    // A second context shares PhysFS, which stays up until the last one quits.
+    SDL_Libretro* other = SDL_Libretro_Create();
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(other) == true, "PhysFS_Init succeeds on a second context");
     SDL_Libretro_PhysFS_Quit(lr);
     SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit shuts PhysFS down");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "PhysFS_Quit restores the SDL VFS");
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit() > 0, "PhysFS stays up for the other context");
+    SDL_Libretro_Destroy(other);
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit() == 0, "The last context shuts PhysFS down");
+
+    // A PhysFS the application initialized is used as it is, and left running.
+    SDLTest_AssertCheck(SDL_PhysFS_Init(NULL) == true, "Application initializes PhysFS");
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init reuses the application's PhysFS");
+    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open, "VFS is routed through the application's PhysFS");
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit lets go of the application's PhysFS");
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit() > 0, "The application's PhysFS is left running");
+    SDLTest_AssertCheck(SDL_PhysFS_Quit() == true, "Application shuts PhysFS down");
 #else
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == false, "PhysFS_Init fails without SDL_LIBRETRO_ENABLE_PHYSFS");
 #endif
@@ -6352,6 +6639,8 @@ static int SDLCALL test_Menu(void *arg) {
 #if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
         SDLTest_AssertCheck(test_CountFilterToken(loadFilter, ".zip") == 1 && test_CountFilterToken(loadFilter, ".ZIP") == 1,
             "The Load Game filter keeps .zip with many cores");
+        SDLTest_AssertCheck(test_CountFilterToken(loadFilter, ".7z") == 1 && test_CountFilterToken(loadFilter, ".7Z") == 1,
+            "The Load Game filter lists every archive type PhysFS can mount");
 #endif
         test_RemoveCoreDir(filterCoreDir);
         SDL_Libretro_SetCoreDirectory(lr, previousCoreDir);
@@ -6662,11 +6951,16 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_LoadGameIOFullpath, "IO load spills need_fullpath content to disk"),
 #ifdef TEST_CONTENT_ZIP_PATH
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameZip, "Load game out of a zip via PhysFS"),
+#ifdef TEST_CONTENT_7Z_PATH
+    LIBRETRO_TEST_CASE(test_PhysFSLoadGame7z, "Load game out of a 7z via PhysFS"),
+#endif
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameZipFullpath, "need_fullpath content inside a zip served via the VFS"),
+    LIBRETRO_TEST_CASE(test_PhysFSForeignMount, "Archives mounted by someone else are left alone"),
     LIBRETRO_TEST_CASE(test_PhysFSBlockExtract, "block_extract cores receive the raw archive"),
     LIBRETRO_TEST_CASE(test_PhysFSBlockExtractLibrary, "block_extract library cores receive the raw archive"),
     LIBRETRO_TEST_CASE(test_PhysFSNonZip,      "PhysFS loader passes non-zip content through"),
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameIO,  "Load game out of a zip stream via PhysFS"),
+    LIBRETRO_TEST_CASE(test_PhysFSKeepsAppVFS, "PhysFS falls through to and restores the app VFS"),
     LIBRETRO_TEST_CASE(test_PhysFSPickPriority, "Content pick prefers disc metadata and base-name matches"),
     LIBRETRO_TEST_CASE(test_PhysFSNestedDir,   "Content in a zip subdirectory is found"),
     LIBRETRO_TEST_CASE(test_PhysFSLoadSecondZip, "Loading a second zip keeps it mounted"),

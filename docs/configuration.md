@@ -12,7 +12,7 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 | `MIC_DEFAULT_RATE` | The default microphone sample rate (default `44100`) |
 | `REWIND_DEFAULT_MAX_BYTES` | The default rewind memory limit (default 256 MiB) |
 | `ENABLE_REWIND_DELTA` | Enable the XOR delta between rewind frames to reduce memory at the expense of performance |
-| `ENABLE_PHYSFS` | Enable .zip loading with PhysFS |
+| `ENABLE_PHYSFS` | Enable .zip and .7z loading with PhysFS |
 | `PHYSFS_MOUNT_POINT` | The PhysFS mount point archives are mounted at (default `"game"`) |
 | `ENABLE_MENU` | Enable the nuklear_console menu |
 | `MENU_TOGGLE_KEY` | The default key of the Menu hotkey, which toggles the menu (default `SDLK_F1`) |
@@ -27,18 +27,20 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 
 Define `NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG` to Load Game with the menu's own file browser instead of the OS file dialog. Gamepads, and systems where the OS dialog can't open, use the file browser either way.
 
-## Zip Loading
+## Archive Loading
 
-To enable Zip Loading, link PhysFS by enabling the `SDL_LIBRETRO_PHYSFS` CMake option, and then let SDL_libretro know it's available with `SDL_LIBRETRO_ENABLE_PHYSFS`.
+To load games out of archives, link PhysFS by enabling the `SDL_LIBRETRO_PHYSFS` CMake option, and then let SDL_libretro know it's available with `SDL_LIBRETRO_ENABLE_PHYSFS`.
 
 ```c
 #define SDL_LIBRETRO_IMPLEMENTATION
 #define SDL_LIBRETRO_ENABLE_PHYSFS
 #include "SDL_libretro.h"
 
-// Enables loading games directly from .zip files.
+// Enables loading games directly from .zip and .7z files.
 SDL_Libretro_LoadGame(lr, "game.zip");
 ```
+
+Any archive type the bundled PhysFS can mount is loaded this way, which is .zip and .7z with the `SDL_LIBRETRO_PHYSFS` CMake option.
 
 ## Menu
 

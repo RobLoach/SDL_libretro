@@ -17,7 +17,7 @@ A [libretro](https://www.libretro.com/) frontend library for [SDL3](https://libs
 - Core options
 - Config system for saving and loading settings
 - On-screen display messages
-- Zip loading with [PhysicsFS](https://icculus.org/physfs/) (optional)
+- Archive loading (.zip, .7z) with [PhysicsFS](https://icculus.org/physfs/) (optional)
 - Menu with [nuklear_console](https://github.com/RobLoach/nuklear_console) (optional)
 
 ## Usage
@@ -67,7 +67,7 @@ SDL_Libretro_Destroy(lr);
 ### Documentation
 
 - [Building](docs/building.md): Build options, test cores and Emscripten
-- [Configuration](docs/configuration.md): Compile-time macros, Zip loading and the menu
+- [Configuration](docs/configuration.md): Compile-time macros, archive loading and the menu
 - [Events](docs/events.md): Events SDL_libretro reports, and implementing environment commands
 - [Example App](docs/example.md): Where the example app finds cores, saves and its config
 - [Web Embed](docs/web-embed.md): Embedding the Emscripten build in a webpage

@@ -503,7 +503,7 @@ static bool SDL_Libretro_MenuCoreAcceptsContent(SDL_LibretroMenu* menu, const ch
         return true;
     }
 #if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
-    if (SDL_strcasecmp(SDL_Libretro_GetExtension(path), "zip") == 0 && lr->core.blockExtract) {
+    if (lr->core.blockExtract && SDL_Libretro_PhysFS_IsArchive(path)) {
         return true;
     }
     char inner[SDL_LIBRETRO_MAX_PATH];
@@ -2203,8 +2203,8 @@ static void SDL_Libretro_MenuAppendExtensions(char* filter, size_t filterSize, c
 /**
  * @internal
  * Build the file filter for the content the scanned cores (and the loaded
- * core) can open, e.g. ".gb;.GB;.zip;.ZIP". Empty when there's nothing to
- * filter against.
+ * core) can open, plus the archives PhysFS can mount, e.g. ".gb;.GB;.zip;.ZIP".
+ * Empty when there's nothing to filter against.
  *
  * @return a filter to SDL_free(), or NULL on allocation failure.
  */
@@ -2212,9 +2212,9 @@ static char* SDL_Libretro_MenuBuildLoadGameFilter(SDL_LibretroMenu* menu) {
     SDL_Libretro* lr = menu->lr;
 
     const char* coreExtensions = SDL_Libretro_IsCoreReady(lr) ? lr->core.validExtensions : NULL;
-    const char* zipExtension = NULL;
+    char* archiveExtensions = NULL;
 #if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
-    zipExtension = "zip";
+    archiveExtensions = SDL_Libretro_PhysFS_GetArchiveExtensions();
 #endif
 
     // Each "ext" in a list becomes at most ";.ext;.EXT", three times its
@@ -2228,18 +2228,20 @@ static char* SDL_Libretro_MenuBuildLoadGameFilter(SDL_LibretroMenu* menu) {
     if (coreExtensions != NULL) {
         filterSize += (SDL_strlen(coreExtensions) + 1) * 3;
     }
-    if (zipExtension != NULL) {
-        filterSize += (SDL_strlen(zipExtension) + 1) * 3;
+    if (archiveExtensions != NULL) {
+        filterSize += (SDL_strlen(archiveExtensions) + 1) * 3;
     }
     char* filter = (char*)SDL_calloc(filterSize, 1);
     if (filter == NULL) {
+        SDL_free(archiveExtensions);
         return NULL;
     }
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
         SDL_Libretro_MenuAppendExtensions(filter, filterSize, lr->coreLibrary[i].supported_extensions);
     }
     SDL_Libretro_MenuAppendExtensions(filter, filterSize, coreExtensions);
-    SDL_Libretro_MenuAppendExtensions(filter, filterSize, zipExtension);
+    SDL_Libretro_MenuAppendExtensions(filter, filterSize, archiveExtensions);
+    SDL_free(archiveExtensions);
     return filter;
 }
 

@@ -843,8 +843,10 @@ typedef struct SDL_LibretroCoreData {
     // Game Content
     char contentPath[SDL_LIBRETRO_MAX_PATH]; /**< The path to the content that's being loaded. */
     char contentName[SDL_LIBRETRO_MAX_PATH]; /**< The human-readable content name. */
-    char contentDir[SDL_LIBRETRO_MAX_PATH]; /**< Directory of the content file; backs gameInfoExt.dir. */
+    char contentDir[SDL_LIBRETRO_MAX_PATH]; /**< Directory of the content file, or of the archive when gameInfoExt.file_in_archive; backs gameInfoExt.dir. */
     char contentExt[32]; /**< Lower-case content extension; backs gameInfoExt.ext. */
+    char contentArchive[SDL_LIBRETRO_MAX_PATH]; /**< Archive the content was read out of; backs gameInfoExt.archive_path when file_in_archive. */
+    char contentFileName[SDL_LIBRETRO_MAX_PATH]; /**< Base name of the content file; backs gameInfoExt.name when contentName is an archive's and file_in_archive isn't set. */
     char contentTempPath[SDL_LIBRETRO_MAX_PATH]; /**< File spilled to the temp directory by SDL_Libretro_LoadGame_IO() for a need_fullpath core; removed when the content unloads. */
     char contentTempDir[SDL_LIBRETRO_MAX_PATH]; /**< Directory an archive was extracted into for a need_fullpath core that reads files from the OS; removed with its contents when the content unloads. */
 
@@ -985,6 +987,8 @@ struct SDL_Libretro {
 #if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
     bool physfsReady; /**< PhysFS is initialized and the VFS overrides are installed. */
     char physfsMountSource[SDL_LIBRETRO_MAX_PATH]; /**< The archive currently mounted at the mount point. */
+    struct retro_vfs_interface physfsPrevVFS; /**< The VFS the PhysFS overrides fall through to, restored by SDL_Libretro_PhysFS_Quit(). */
+    SDL_PropertiesID physfsHandles; /**< The file and directory handles opened out of PhysFS, keyed by their address, so they're routed to the SDL VFS. */
 #endif
 };
 
