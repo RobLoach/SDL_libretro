@@ -5510,6 +5510,10 @@ static int SDLCALL test_VFSContract(void *arg) {
 
     SDLTest_AssertCheck(SDL_Libretro_VFS_Mkdir(path) == -1, "mkdir over a regular file returns -1");
 
+    // A mode with neither READ nor WRITE opens nothing.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Open(path, 0, 0) == NULL, "Open without READ or WRITE fails");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0) == NULL, "Open with only UPDATE_EXISTING fails");
+
     // Directory entries report their type.
     struct retro_vfs_dir_handle* d = SDL_Libretro_VFS_Opendir(dir, false);
     SDLTest_AssertCheck(d != NULL, "opendir succeeded");
