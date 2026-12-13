@@ -62,9 +62,8 @@ static void SDL_Libretro_MenuSyncKeyBinds(SDL_LibretroMenu* menu) {
 /**
  * @internal
  * Apply a captured key to the player 1 keyboard mapping. Captures without an
- * SDL equivalent revert to the current binding. A timed-out prompt clears the
- * widget without a CHANGED event; SDL_Libretro_MenuApplyBindTimeouts() sends
- * it through here.
+ * SDL equivalent (including a timed-out prompt) revert to the current
+ * binding.
  */
 static void SDL_Libretro_MenuKeyBindChanged(nk_console* widget, void* user_data) {
     (void)widget;
@@ -116,9 +115,8 @@ static void SDL_Libretro_MenuSyncPadBinds(SDL_LibretroMenu* menu) {
 /**
  * @internal
  * Apply a captured gamepad button to its port's mapping; captures without an
- * SDL equivalent revert to the current binding. A timed-out prompt clears the
- * widget without a CHANGED event; SDL_Libretro_MenuApplyBindTimeouts() sends
- * it through here.
+ * SDL equivalent (including a timed-out prompt) revert to the current
+ * binding.
  */
 static void SDL_Libretro_MenuPadBindChanged(nk_console* widget, void* user_data) {
     (void)widget;
@@ -131,34 +129,6 @@ static void SDL_Libretro_MenuPadBindChanged(nk_console* widget, void* user_data)
     }
     SDL_Libretro_SetGamepadMapping(menu->lr, bind->port, bind->button, button);
     menu->settingsDirty = true;
-}
-
-/**
- * @internal
- * A capture prompt that times out clears its value without a CHANGED event,
- * leaving the Keyboard or Gamepad page showing no binding while the real one
- * is unchanged. Run any such cleared capture through its handler, which
- * reverts it to the current binding.
- *
- * @see SDL_Libretro_MenuApplyHotkeyTimeouts()
- */
-static void SDL_Libretro_MenuApplyBindTimeouts(SDL_LibretroMenu* menu) {
-    for (int i = 0; i < SDL_LIBRETRO_MAX_JOYPAD_BUTTONS; i++) {
-        SDL_LibretroMenuKeyBind* bind = &menu->keyBinds[i];
-        if (bind->menu != NULL && SDL_Libretro_MenuScancodeFromRune(bind->rune) == SDL_SCANCODE_UNKNOWN &&
-            bind->rune != SDL_Libretro_MenuRuneFromScancode(menu->lr->keyboardPlayer1[i])) {
-            SDL_Libretro_MenuKeyBindChanged(NULL, bind);
-        }
-    }
-    for (unsigned port = 0; port < SDL_LIBRETRO_MAX_USERS; port++) {
-        for (int i = 0; i < SDL_LIBRETRO_MAX_JOYPAD_BUTTONS; i++) {
-            SDL_LibretroMenuPadBind* bind = &menu->padPorts[port].binds[i];
-            if (bind->menu != NULL && nk_gamepad_sdl3_map_button((int)bind->captured) == SDL_GAMEPAD_BUTTON_INVALID &&
-                bind->captured != SDL_Libretro_MenuNkButtonFromSDL(menu->lr->gamepadButtons[port][i])) {
-                SDL_Libretro_MenuPadBindChanged(NULL, bind);
-            }
-        }
-    }
 }
 
 /**

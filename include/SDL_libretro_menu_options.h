@@ -113,8 +113,6 @@ static void SDL_Libretro_MenuFreeOptionStates(SDL_LibretroMenu* menu) {
     if (menu->optionStates != NULL) {
         for (unsigned i = 0; i < menu->optionStateCount; i++) {
             SDL_free(menu->optionStates[i].displayList);
-            SDL_free(menu->optionStates[i].key);
-            SDL_free(menu->optionStates[i].category);
         }
         SDL_free(menu->optionStates);
         menu->optionStates = NULL;
@@ -181,11 +179,8 @@ static const char* SDL_Libretro_MenuOptionValueText(void* userdata, unsigned ind
 /**
  * @internal
  * Build the checkbox/combobox widget for the given option under parent.
- *
- * @param categoryKey the key of the category page parent is, or NULL for the
- *                    Core Options page itself.
  */
-static void SDL_Libretro_MenuBuildOptionWidget(SDL_LibretroMenu* menu, nk_console* parent, unsigned index, const char* categoryKey) {
+static void SDL_Libretro_MenuBuildOptionWidget(SDL_LibretroMenu* menu, nk_console* parent, unsigned index) {
     const SDL_LibretroOption* option = SDL_Libretro_GetOptionByIndex(menu->lr, index);
     SDL_LibretroMenuOptionState* state = &menu->optionStates[index];
     state->menu = menu;
@@ -214,17 +209,10 @@ static void SDL_Libretro_MenuBuildOptionWidget(SDL_LibretroMenu* menu, nk_consol
         widget = SDL_Libretro_MenuOnChanged(nk_console_combobox(parent, label, state->displayList, '|', &state->selected), &SDL_Libretro_MenuOptionChanged, state);
     }
 
-    if (widget == NULL) {
-        return;
-    }
     if (option->info != NULL && option->info[0] != '\0') {
         nk_console_set_tooltip(widget, option->info);
     }
-
-    // Copies, as the core's strings may be gone by the next rebuild.
     state->widget = widget;
-    state->key = option->key != NULL ? SDL_strdup(option->key) : NULL;
-    state->category = categoryKey != NULL ? SDL_strdup(categoryKey) : NULL;
 }
 
 /**
@@ -248,103 +236,29 @@ static int SDL_Libretro_MenuOptionCategory(SDL_Libretro* lr, const SDL_LibretroO
 
 /**
  * @internal
- * Note where the user is inside Core Options before a rebuild frees its
- * widgets: the key of the open category page and of the focused option.
- * Each is NULL when there's none, and the caller's to SDL_free().
- *
- * @return Whether a page inside Core Options is open at all.
+ * The index of the option the user is on in Core Options, or -1 when not on
+ * one. An open combobox is its own page.
  */
-static bool SDL_Libretro_MenuSaveOptionsPlace(SDL_LibretroMenu* menu, char** category, char** key) {
-    *category = NULL;
-    *key = NULL;
+static int SDL_Libretro_MenuFocusedOption(SDL_LibretroMenu* menu) {
     nk_console* page = nk_console_active_parent(menu->console);
-    bool inside = false;
-    for (nk_console* it = page; it != NULL && !inside; it = it->parent) {
-        inside = it == menu->optionsButton;
-    }
-    if (!inside) {
-        return false;
-    }
-
-    // An open combobox is its own page: its option is the focused one.
-    nk_console* focused = page->activeWidget;
     for (unsigned i = 0; i < menu->optionStateCount; i++) {
-        if (menu->optionStates[i].widget != NULL && menu->optionStates[i].widget == page) {
-            focused = page;
-            page = page->parent;
-            break;
+        nk_console* widget = menu->optionStates[i].widget;
+        if (widget != NULL && (widget == page || (widget->parent == page && widget == page->activeWidget))) {
+            return (int)i;
         }
     }
-
-    // Take the copies over from the states, which are about to be freed.
-    for (unsigned i = 0; i < menu->optionStateCount; i++) {
-        SDL_LibretroMenuOptionState* state = &menu->optionStates[i];
-        if (state->widget == NULL || state->widget->parent != page) {
-            continue;
-        }
-        if (*category == NULL && state->category != NULL) {
-            *category = SDL_strdup(state->category);
-        }
-        if (state->widget == focused && state->key != NULL) {
-            *key = SDL_strdup(state->key);
-        }
-    }
-    return true;
+    return -1;
 }
 
 /**
  * @internal
- * After a rebuild, go back to the category page and option noted by
- * SDL_Libretro_MenuSaveOptionsPlace(), as far as they still exist. A category
- * that's gone leaves the user on the Core Options page, and an option that's
- * gone leaves the page's focus on its first widget.
- */
-static void SDL_Libretro_MenuRestoreOptionsPlace(SDL_LibretroMenu* menu, const char* category, const char* key) {
-    nk_console* page = category == NULL ? menu->optionsButton : NULL;
-    nk_console* focused = NULL;
-    for (unsigned i = 0; i < menu->optionStateCount; i++) {
-        const SDL_LibretroMenuOptionState* state = &menu->optionStates[i];
-        if (state->widget == NULL) {
-            continue;
-        }
-        bool sameCategory = (category == NULL && state->category == NULL) ||
-                            (category != NULL && state->category != NULL && SDL_strcmp(category, state->category) == 0);
-        if (!sameCategory) {
-            continue;
-        }
-        page = state->widget->parent;
-        if (key != NULL && state->key != NULL && SDL_strcmp(key, state->key) == 0) {
-            focused = state->widget;
-        }
-    }
-    if (page == NULL) {
-        return;
-    }
-    if (page != menu->optionsButton) {
-        nk_console_set_active_parent(page);
-    }
-    if (focused != NULL) {
-        nk_console_set_active_widget(focused);
-        // Bring it into view; a no-op when the page change does it anyway.
-        ((nk_console_top_data*)menu->console->data)->scroll_to_widget = focused;
-    }
-}
-
-/**
- * @internal
- * Populate the "Core Options" submenu from the loaded core's options. When
- * the user is inside it, they stay on the same category page with the same
- * option focused, where those survive the rebuild.
+ * Populate the "Core Options" submenu from the loaded core's options.
  */
 static void SDL_Libretro_MenuBuildOptions(SDL_LibretroMenu* menu) {
     if (menu->optionsButton == NULL) {
         return;
     }
     SDL_Libretro* lr = menu->lr;
-
-    char* placeCategory = NULL;
-    char* placeKey = NULL;
-    bool restorePlace = SDL_Libretro_MenuSaveOptionsPlace(menu, &placeCategory, &placeKey);
 
     // Drop the previous widgets before the option states they point into.
     SDL_Libretro_MenuGuardActiveParent(menu, menu->optionsButton);
@@ -365,8 +279,6 @@ static void SDL_Libretro_MenuBuildOptions(SDL_LibretroMenu* menu) {
             nk_console_set_active_parent(menu->optionsButton->parent);
         }
         menu->optionsButton->visible = nk_false;
-        SDL_free(placeCategory);
-        SDL_free(placeKey);
         return;
     }
     menu->optionsButton->visible = nk_true;
@@ -377,8 +289,6 @@ static void SDL_Libretro_MenuBuildOptions(SDL_LibretroMenu* menu) {
             nk_console_set_active_parent(menu->optionsButton->parent);
         }
         menu->optionsButton->visible = nk_false;
-        SDL_free(placeCategory);
-        SDL_free(placeKey);
         return;
     }
     menu->optionStateCount = count;
@@ -389,7 +299,7 @@ static void SDL_Libretro_MenuBuildOptions(SDL_LibretroMenu* menu) {
         if (!SDL_Libretro_MenuOptionShown(option) || SDL_Libretro_MenuOptionCategory(lr, option) >= 0) {
             continue;
         }
-        SDL_Libretro_MenuBuildOptionWidget(menu, menu->optionsButton, i, NULL);
+        SDL_Libretro_MenuBuildOptionWidget(menu, menu->optionsButton, i);
     }
 
     // Then a submenu per category holding its options.
@@ -417,7 +327,7 @@ static void SDL_Libretro_MenuBuildOptions(SDL_LibretroMenu* menu) {
         for (unsigned i = 0; i < count; i++) {
             const SDL_LibretroOption* option = SDL_Libretro_GetOptionByIndex(lr, i);
             if (SDL_Libretro_MenuOptionShown(option) && SDL_Libretro_MenuOptionCategory(lr, option) == (int)c) {
-                SDL_Libretro_MenuBuildOptionWidget(menu, categoryButton, i, category->key);
+                SDL_Libretro_MenuBuildOptionWidget(menu, categoryButton, i);
             }
         }
         SDL_Libretro_MenuAddBackButton(categoryButton);
@@ -425,12 +335,6 @@ static void SDL_Libretro_MenuBuildOptions(SDL_LibretroMenu* menu) {
 
     SDL_Libretro_MenuAddButton(menu, menu->optionsButton, "Reset to Defaults", NK_SYMBOL_TRIANGLE_LEFT, &SDL_Libretro_MenuResetOptionsClicked, NULL);
     SDL_Libretro_MenuAddBackButton(menu->optionsButton);
-
-    if (restorePlace) {
-        SDL_Libretro_MenuRestoreOptionsPlace(menu, placeCategory, placeKey);
-    }
-    SDL_free(placeCategory);
-    SDL_free(placeKey);
 }
 
 #endif /* SDL_LIBRETRO_MENU_OPTIONS_IMPL_ONCE */

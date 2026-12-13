@@ -72,9 +72,17 @@ static void SDL_Libretro_MenuBuildCorePicker(SDL_LibretroMenu* menu) {
 
 /**
  * @internal
- * Append a formatted line to the About text arena, growing it to fit. The
- * arena can move as it grows, so SDL_Libretro_MenuBuildAbout() adds the
- * labels once every line is in. A line is only dropped when out of memory.
+ * Frees an About line along with its label.
+ */
+static void SDL_Libretro_MenuAboutLineFree(nk_console* widget, void* user_data) {
+    (void)widget;
+    SDL_free(user_data);
+}
+
+/**
+ * @internal
+ * Add a label with a formatted line to the About page. The label owns the
+ * text, which lasts until the page's next rebuild.
  */
 static void SDL_Libretro_MenuAboutLine(SDL_LibretroMenu* menu, const char* format, ...) {
     char* line = NULL;
@@ -82,26 +90,10 @@ static void SDL_Libretro_MenuAboutLine(SDL_LibretroMenu* menu, const char* forma
     va_start(args, format);
     int written = SDL_vasprintf(&line, format, args);
     va_end(args);
-    if (written < 0 || line == NULL) {
+    if (written < 0) {
         return;
     }
-    size_t needed = menu->aboutTextLength + (size_t)written + 1;
-    if (needed > menu->aboutTextCapacity) {
-        size_t capacity = menu->aboutTextCapacity > 0 ? menu->aboutTextCapacity : 1024;
-        while (capacity < needed) {
-            capacity *= 2;
-        }
-        char* grown = (char*)SDL_realloc(menu->aboutText, capacity);
-        if (grown == NULL) {
-            SDL_free(line);
-            return;
-        }
-        menu->aboutText = grown;
-        menu->aboutTextCapacity = capacity;
-    }
-    SDL_memcpy(menu->aboutText + menu->aboutTextLength, line, (size_t)written + 1);
-    menu->aboutTextLength = needed;
-    SDL_free(line);
+    nk_console_add_event_handler(nk_console_label(menu->aboutButton, line), NK_CONSOLE_EVENT_DESTROYED, NULL, line, &SDL_Libretro_MenuAboutLineFree);
 }
 
 /**
@@ -113,7 +105,6 @@ static void SDL_Libretro_MenuBuildAbout(SDL_LibretroMenu* menu) {
     SDL_Libretro* lr = menu->lr;
 
     nk_console_free_children(menu->aboutButton);
-    menu->aboutTextLength = 0;
 
     // Frontend
     const char* rendererName = SDL_GetRendererName(lr->renderer);
@@ -163,11 +154,6 @@ static void SDL_Libretro_MenuBuildAbout(SDL_LibretroMenu* menu) {
         if (SDL_Libretro_MenuCoreInstalled(&lr->coreLibrary[i])) {
             SDL_Libretro_MenuAboutLine(menu, "  %s", lr->coreLibrary[i].corename);
         }
-    }
-
-    // The arena is settled now, so the labels can point into it.
-    for (size_t offset = 0; offset < menu->aboutTextLength; offset += SDL_strlen(menu->aboutText + offset) + 1) {
-        nk_console_label(menu->aboutButton, menu->aboutText + offset);
     }
 
     nk_console_label(menu->aboutButton, "https://github.com/RobLoach/SDL_libretro");
