@@ -70,39 +70,31 @@ if(SDL_LIBRETRO_PHYSFS)
     file(WRITE ${TEST_ZIP_STAGING}/junk/__MACOSX/._zelda.txt "WRONG MACOS PICK")
     file(WRITE ${TEST_ZIP_STAGING}/junk/._zelda.txt "WRONG DOUBLE PICK")
     file(WRITE ${TEST_ZIP_STAGING}/junk/zelda.txt "ROOT PICK")
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_junk.zip --format=zip __MACOSX/._zelda.txt ._zelda.txt zelda.txt
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING}/junk)
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_content.zip --format=zip test_content.txt
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_content.7z --format=7zip test_content.txt
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_fullpath.zip --format=zip game.vfs
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_priority.zip --format=zip aaa.txt test_priority.txt
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_disc.zip --format=zip data.txt disc.cue
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_nested.zip --format=zip sub/dir/nested.txt
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_second.zip --format=zip second.vfs
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_basename.zip --format=zip test_basename.nfo test_basename.txt
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_siblings.zip --format=zip game.vfs data/track.bin
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING}/siblings)
-    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
-        ${CMAKE_CURRENT_BINARY_DIR}/test_fopen.zip --format=zip fopen.vfs
-        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
+    # Archives the given files, relative to the working directory, into
+    # <binary dir>/<file> in the given `cmake -E tar` format, and stops the
+    # configure step if that fails.
+    function(sdl_libretro_test_archive file format working_directory)
+        execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
+            ${CMAKE_CURRENT_BINARY_DIR}/${file} --format=${format} ${ARGN}
+            WORKING_DIRECTORY ${working_directory}
+            RESULT_VARIABLE archive_result
+            ERROR_VARIABLE archive_error)
+        if(NOT archive_result EQUAL 0)
+            message(FATAL_ERROR "Could not create the test fixture "
+                "${CMAKE_CURRENT_BINARY_DIR}/${file} (${archive_result}): ${archive_error}")
+        endif()
+    endfunction()
+    sdl_libretro_test_archive(test_junk.zip zip ${TEST_ZIP_STAGING}/junk __MACOSX/._zelda.txt ._zelda.txt zelda.txt)
+    sdl_libretro_test_archive(test_content.zip zip ${TEST_ZIP_STAGING} test_content.txt)
+    sdl_libretro_test_archive(test_content.7z 7zip ${TEST_ZIP_STAGING} test_content.txt)
+    sdl_libretro_test_archive(test_fullpath.zip zip ${TEST_ZIP_STAGING} game.vfs)
+    sdl_libretro_test_archive(test_priority.zip zip ${TEST_ZIP_STAGING} aaa.txt test_priority.txt)
+    sdl_libretro_test_archive(test_disc.zip zip ${TEST_ZIP_STAGING} data.txt disc.cue)
+    sdl_libretro_test_archive(test_nested.zip zip ${TEST_ZIP_STAGING} sub/dir/nested.txt)
+    sdl_libretro_test_archive(test_second.zip zip ${TEST_ZIP_STAGING} second.vfs)
+    sdl_libretro_test_archive(test_basename.zip zip ${TEST_ZIP_STAGING} test_basename.nfo test_basename.txt)
+    sdl_libretro_test_archive(test_siblings.zip zip ${TEST_ZIP_STAGING}/siblings game.vfs data/track.bin)
+    sdl_libretro_test_archive(test_fopen.zip zip ${TEST_ZIP_STAGING} fopen.vfs)
     target_compile_definitions(SDL_libretro_test PRIVATE
         TEST_CONTENT_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_content.zip"
         TEST_CONTENT_7Z_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_content.7z"
@@ -120,10 +112,12 @@ else()
     target_compile_definitions(SDL_libretro_test PRIVATE SDL_LIBRETRO_DISABLE_PHYSFS)
 endif()
 
-# Build the project first, so `make test` works straight after configuring.
+# Build the test targets first, so `make test` works straight after configuring.
+# Only these targets: the build tree may belong to a parent project.
 add_test(NAME SDL_libretro_test_build
-    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>)
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>
+        --target SDL_libretro_test test_core test_core_novfs)
 set_tests_properties(SDL_libretro_test_build PROPERTIES FIXTURES_SETUP SDL_libretro_built)
 
 add_test(NAME SDL_libretro_test COMMAND SDL_libretro_test)
-set_tests_properties(SDL_libretro_test PROPERTIES FIXTURES_REQUIRED SDL_libretro_built)
+set_tests_properties(SDL_libretro_test PROPERTIES FIXTURES_REQUIRED SDL_libretro_built TIMEOUT 300)
