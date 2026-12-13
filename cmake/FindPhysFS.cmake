@@ -24,6 +24,7 @@ add_library(physfs-static STATIC
     ${physfs_SOURCE_DIR}/src/physfs_unicode.c
     ${physfs_SOURCE_DIR}/src/physfs_archiver_dir.c
     ${physfs_SOURCE_DIR}/src/physfs_archiver_zip.c
+    ${physfs_SOURCE_DIR}/src/physfs_archiver_7z.c
     ${physfs_SOURCE_DIR}/src/physfs_platform_sdl3.c
 )
 target_include_directories(physfs-static PUBLIC ${physfs_SOURCE_DIR}/src)
@@ -31,7 +32,6 @@ target_compile_definitions(physfs-static
     PUBLIC PHYSFS_STATIC
     PRIVATE
         PHYSFS_PLATFORM_SDL3=1
-        PHYSFS_SUPPORTS_7Z=0
         PHYSFS_SUPPORTS_GRP=0
         PHYSFS_SUPPORTS_WAD=0
         PHYSFS_SUPPORTS_CSM=0

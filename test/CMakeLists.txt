@@ -39,6 +39,7 @@ if(SDL_LIBRETRO_PHYSFS)
 
     # Zip fixtures for the PhysFS loader tests:
     #   test_content.zip  - base name matches the .txt inside
+    #   test_content.7z   - the same, as a .7z
     #   test_fullpath.zip - holds a need_fullpath (".vfs") file
     #   test_priority.zip - base-name match must beat another candidate
     #   test_disc.zip     - a .cue sheet must beat a plain candidate
@@ -76,6 +77,9 @@ if(SDL_LIBRETRO_PHYSFS)
         ${CMAKE_CURRENT_BINARY_DIR}/test_content.zip --format=zip test_content.txt
         WORKING_DIRECTORY ${TEST_ZIP_STAGING})
     execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
+        ${CMAKE_CURRENT_BINARY_DIR}/test_content.7z --format=7zip test_content.txt
+        WORKING_DIRECTORY ${TEST_ZIP_STAGING})
+    execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
         ${CMAKE_CURRENT_BINARY_DIR}/test_fullpath.zip --format=zip game.vfs
         WORKING_DIRECTORY ${TEST_ZIP_STAGING})
     execute_process(COMMAND ${CMAKE_COMMAND} -E tar cf
@@ -101,6 +105,7 @@ if(SDL_LIBRETRO_PHYSFS)
         WORKING_DIRECTORY ${TEST_ZIP_STAGING})
     target_compile_definitions(SDL_libretro_test PRIVATE
         TEST_CONTENT_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_content.zip"
+        TEST_CONTENT_7Z_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_content.7z"
         TEST_FULLPATH_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_fullpath.zip"
         TEST_PRIORITY_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_priority.zip"
         TEST_DISC_ZIP_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_disc.zip"

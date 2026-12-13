@@ -1111,13 +1111,18 @@ static bool SDL_Libretro_LoadGameFile(SDL_Libretro* lr, const char* gamePath) {
  * @see SDL_Libretro_SetRenderer()
  * @see SDL_Libretro_PhysFS_LoadGame()
  */
+#if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
+// Defined in SDL_libretro_physfs.h.
+static bool SDL_Libretro_PhysFS_IsArchive(const char* path);
+#endif
+
 bool SDL_Libretro_LoadGame(SDL_Libretro* lr, const char* gamePath) {
     if (!lr) return false;
 
 #if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
     // Route archives through the PhysFS loader. It only ever falls back to
     // SDL_Libretro_LoadGameFile(), never this dispatcher, so there is no loop.
-    if (gamePath && SDL_strcasecmp(SDL_Libretro_GetExtension(gamePath), "zip") == 0) {
+    if (SDL_Libretro_PhysFS_IsArchive(gamePath)) {
         return SDL_Libretro_PhysFS_LoadGame(lr, gamePath);
     }
 #endif
