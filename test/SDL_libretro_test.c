@@ -46,6 +46,73 @@ static bool test_FailSerialize(void* data, size_t size) {
     return false;
 }
 
+/* The per-run scratch directory. Files and directories the tests create go in
+ * here rather than at fixed paths, so runs neither collide nor touch anything
+ * of the user's. Created and removed by main(). */
+static char test_scratchDir[SDL_LIBRETRO_MAX_PATH];
+static char test_scratchPaths[32][SDL_LIBRETRO_MAX_PATH];
+
+/* Creates a uniquely named scratch directory beside the test executable. */
+static bool test_CreateScratchDir(void) {
+    const char* base = SDL_GetBasePath();
+    Uint64 seed = SDL_GetPerformanceCounter() ^ ((Uint64)SDL_GetCurrentThreadID() << 32) ^ (Uint64)(uintptr_t)&seed;
+    for (int attempt = 0; attempt < 16; attempt++, seed = seed * 6364136223846793005ULL + 1442695040888963407ULL) {
+        SDL_snprintf(test_scratchDir, sizeof(test_scratchDir), "%ssdl_libretro_test_%016" SDL_PRIx64, base ? base : "", seed);
+        if (!SDL_GetPathInfo(test_scratchDir, NULL)) {
+            return SDL_CreateDirectory(test_scratchDir);
+        }
+    }
+    return SDL_SetError("No unused scratch directory name found");
+}
+
+/* Returns "<scratch dir>/<name>". The same name always gives the same pointer,
+ * which stays valid for the whole run. */
+static const char* test_Path(const char* name) {
+    char path[SDL_LIBRETRO_MAX_PATH];
+    SDL_snprintf(path, sizeof(path), "%s/%s", test_scratchDir, name);
+    for (size_t i = 0; i < SDL_arraysize(test_scratchPaths); i++) {
+        if (test_scratchPaths[i][0] == '\0') {
+            SDL_strlcpy(test_scratchPaths[i], path, sizeof(test_scratchPaths[i]));
+        }
+        if (SDL_strcmp(test_scratchPaths[i], path) == 0) {
+            return test_scratchPaths[i];
+        }
+    }
+    SDLTest_AssertCheck(false, "test_scratchPaths is too small for '%s'", name);
+    return test_scratchDir;
+}
+
+/* Creates a hidden window and its renderer, cleaning up when either fails. */
+static bool test_CreateWindowAndRenderer(SDL_Window** window, SDL_Renderer** renderer) {
+    *window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    *renderer = *window ? SDL_CreateRenderer(*window, NULL) : NULL;
+    if (*renderer == NULL) {
+        SDLTest_Log("No window and renderer available: %s", SDL_GetError());
+        SDL_DestroyWindow(*window);
+        *window = NULL;
+        return false;
+    }
+    return true;
+}
+
+/* Starts SDL's video on the offscreen driver (an SDL_VIDEO_DRIVER env var still
+ * wins) and, unless window is NULL, creates a window and renderer. On failure
+ * SDL is shut down again and the caller should return TEST_SKIPPED. */
+static bool test_InitVideo(SDL_Window** window, SDL_Renderer** renderer) {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        SDLTest_Log("No video driver available, skipping: %s", SDL_GetError());
+        SDL_Quit();
+        return false;
+    }
+    if (window != NULL && !test_CreateWindowAndRenderer(window, renderer)) {
+        SDLTest_Log("Skipping the test");
+        SDL_Quit();
+        return false;
+    }
+    return true;
+}
+
 static int SDLCALL test_CreateDestroy(void *arg) {
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDLTest_AssertCheck(lr != NULL, "SDL_Libretro_Create returned non-NULL");
@@ -195,43 +262,43 @@ static int SDLCALL test_NullSafety(void *arg) {
 static int SDLCALL test_DirectorySetters(void *arg) {
     SDL_Libretro* lr = SDL_Libretro_Create();
 
-    SDL_RemovePath("/tmp/sdl_libretro_no_cores");
-    SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, "/tmp/sdl_libretro_no_cores") == false, "SetCoreDirectory fails for a missing directory");
-    SDLTest_AssertCheck(SDL_strcmp(lr->coreDirectory, "/tmp/sdl_libretro_no_cores") == 0, "Missing CoreDirectory is still stored");
-    SDL_CreateDirectory("/tmp/sdl_libretro_cores");
-    SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, "/tmp/sdl_libretro_cores") == true, "SetCoreDirectory returns true");
-    SDLTest_AssertCheck(SDL_strcmp(lr->coreDirectory, "/tmp/sdl_libretro_cores") == 0, "CoreDirectory stored correctly");
-    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreDirectory(lr), "/tmp/sdl_libretro_cores") == 0, "GetCoreDirectory returns it");
-    SDL_RemovePath("/tmp/sdl_libretro_cores");
-    SDL_IOStream* notDir = SDL_IOFromFile("/tmp/sdl_libretro_cores_file", "wb");
+    SDL_RemovePath(test_Path("sdl_libretro_no_cores"));
+    SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, test_Path("sdl_libretro_no_cores")) == false, "SetCoreDirectory fails for a missing directory");
+    SDLTest_AssertCheck(SDL_strcmp(lr->coreDirectory, test_Path("sdl_libretro_no_cores")) == 0, "Missing CoreDirectory is still stored");
+    SDL_CreateDirectory(test_Path("sdl_libretro_cores"));
+    SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, test_Path("sdl_libretro_cores")) == true, "SetCoreDirectory returns true");
+    SDLTest_AssertCheck(SDL_strcmp(lr->coreDirectory, test_Path("sdl_libretro_cores")) == 0, "CoreDirectory stored correctly");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreDirectory(lr), test_Path("sdl_libretro_cores")) == 0, "GetCoreDirectory returns it");
+    SDL_RemovePath(test_Path("sdl_libretro_cores"));
+    SDL_IOStream* notDir = SDL_IOFromFile(test_Path("sdl_libretro_cores_file"), "wb");
     if (notDir) SDL_CloseIO(notDir);
-    SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, "/tmp/sdl_libretro_cores_file") == false, "SetCoreDirectory fails for a file");
-    SDL_RemovePath("/tmp/sdl_libretro_cores_file");
+    SDLTest_AssertCheck(SDL_Libretro_SetCoreDirectory(lr, test_Path("sdl_libretro_cores_file")) == false, "SetCoreDirectory fails for a file");
+    SDL_RemovePath(test_Path("sdl_libretro_cores_file"));
     // Leftovers from prior runs would mask the "not created" checks below.
-    SDL_RemovePath("/tmp/saves");
-    SDL_RemovePath("/tmp/system");
-    SDLTest_AssertCheck(SDL_Libretro_SetSaveDirectory(lr, "/tmp/saves") == true, "SetSaveDirectory returns true");
-    SDLTest_AssertCheck(SDL_strcmp(lr->saveDirectory, "/tmp/saves") == 0, "SaveDirectory stored correctly");
-    SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/saves", NULL) == false, "SetSaveDirectory does not create the directory (LoadCore does)");
+    SDL_RemovePath(test_Path("saves"));
+    SDL_RemovePath(test_Path("system"));
+    SDLTest_AssertCheck(SDL_Libretro_SetSaveDirectory(lr, test_Path("saves")) == true, "SetSaveDirectory returns true");
+    SDLTest_AssertCheck(SDL_strcmp(lr->saveDirectory, test_Path("saves")) == 0, "SaveDirectory stored correctly");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("saves"), NULL) == false, "SetSaveDirectory does not create the directory (LoadCore does)");
     SDLTest_AssertCheck(SDL_Libretro_SetSaveDirectory(lr, "") == true, "SetSaveDirectory(\"\") returns true");
     SDLTest_AssertCheck(lr->saveDirectory[0] == '\0', "Empty path clears the save directory");
     SDLTest_AssertCheck(SDL_Libretro_SetSaveDirectory(lr, NULL) == true, "SetSaveDirectory(NULL) returns true");
     SDLTest_AssertCheck(SDL_strstr(lr->saveDirectory, "/saves") != NULL,
         "NULL resets the save directory to '<pref>/saves': '%s'", lr->saveDirectory);
-    SDLTest_AssertCheck(SDL_Libretro_SetSystemDirectory(lr, "/tmp/system") == true, "SetSystemDirectory returns true");
-    SDLTest_AssertCheck(SDL_strcmp(lr->systemDirectory, "/tmp/system") == 0, "SystemDirectory stored correctly");
-    SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/system", NULL) == false, "SetSystemDirectory does not create explicit paths");
+    SDLTest_AssertCheck(SDL_Libretro_SetSystemDirectory(lr, test_Path("system")) == true, "SetSystemDirectory returns true");
+    SDLTest_AssertCheck(SDL_strcmp(lr->systemDirectory, test_Path("system")) == 0, "SystemDirectory stored correctly");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("system"), NULL) == false, "SetSystemDirectory does not create explicit paths");
     SDLTest_AssertCheck(SDL_Libretro_SetSystemDirectory(lr, "") == true, "SetSystemDirectory(\"\") returns true");
     SDLTest_AssertCheck(lr->systemDirectory[0] == '\0', "Empty path clears the system directory");
     SDLTest_AssertCheck(SDL_Libretro_SetSystemDirectory(lr, NULL) == true, "SetSystemDirectory(NULL) returns true");
     SDLTest_AssertCheck(SDL_strstr(lr->systemDirectory, "/system") != NULL,
         "NULL resets the system directory to '<pref>/system': '%s'", lr->systemDirectory);
-    SDLTest_AssertCheck(SDL_Libretro_SetCoreAssetsDirectory(lr, "/tmp/assets") == true, "SetCoreAssetsDirectory returns true");
-    SDLTest_AssertCheck(SDL_strcmp(lr->coreAssetsDirectory, "/tmp/assets") == 0, "CoreAssetsDirectory stored correctly");
-    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreAssetsDirectory(lr), "/tmp/assets") == 0, "GetCoreAssetsDirectory returns it");
+    SDLTest_AssertCheck(SDL_Libretro_SetCoreAssetsDirectory(lr, test_Path("assets")) == true, "SetCoreAssetsDirectory returns true");
+    SDLTest_AssertCheck(SDL_strcmp(lr->coreAssetsDirectory, test_Path("assets")) == 0, "CoreAssetsDirectory stored correctly");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreAssetsDirectory(lr), test_Path("assets")) == 0, "GetCoreAssetsDirectory returns it");
     SDLTest_AssertCheck(SDL_Libretro_SetCoreAssetsDirectory(lr, "") == true && SDL_Libretro_GetCoreAssetsDirectory(lr) == NULL,
         "Empty path clears the core assets directory");
-    SDL_Libretro_SetCoreAssetsDirectory(lr, "/tmp/assets");
+    SDL_Libretro_SetCoreAssetsDirectory(lr, test_Path("assets"));
     SDLTest_AssertCheck(SDL_Libretro_SetCoreAssetsDirectory(lr, NULL) == true && SDL_Libretro_GetCoreAssetsDirectory(lr) == NULL,
         "NULL path clears the core assets directory");
     SDLTest_AssertCheck(SDL_Libretro_SetUsername(lr, "TestUser") == true, "SetUsername returns true");
@@ -300,7 +367,7 @@ static void test_RemoveCoreDir(const char* dir) {
    rather than that no core was found. */
 static int SDLCALL test_CoreLoadError(void *arg) {
     (void)arg;
-    const char* dir = "/tmp/sdl_libretro_core_load_error";
+    const char* dir = test_Path("sdl_libretro_core_load_error");
     test_RemoveCoreDir(dir);
     SDL_CreateDirectory(dir);
 
@@ -329,7 +396,7 @@ static int SDLCALL test_CoreLibrarySorted(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    const char* dir = "/tmp/sdl_libretro_sorted_cores";
+    const char* dir = test_Path("sdl_libretro_sorted_cores");
     test_RemoveCoreDir(dir);
     SDL_CreateDirectory(dir);
 
@@ -366,7 +433,7 @@ static int SDLCALL test_CoreLibrarySorted(void *arg) {
     }
 
     // The first match in sorted order wins.
-    SDLTest_AssertCheck(SDL_Libretro_LoadCoreForGame(lr, "/tmp/game.sortext", NULL) != NULL, "LoadCoreForGame finds a core");
+    SDLTest_AssertCheck(SDL_Libretro_LoadCoreForGame(lr, test_Path("game.sortext"), NULL) != NULL, "LoadCoreForGame finds a core");
     SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, zcore) == 0, "Sorted first core was loaded, got '%s'", lr->core.corePath);
 
     SDL_Libretro_Destroy(lr);
@@ -387,7 +454,7 @@ static int SDLCALL test_CoreForFolder(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    const char* dir = "/tmp/sdl_libretro_folder_cores";
+    const char* dir = test_Path("sdl_libretro_folder_cores");
     test_RemoveCoreDir(dir);
     SDL_CreateDirectory(dir);
 
@@ -474,7 +541,7 @@ static int SDLCALL test_StartCoreWithoutContent(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    const char* dir = "/tmp/sdl_libretro_nogame_cores";
+    const char* dir = test_Path("sdl_libretro_nogame_cores");
     test_RemoveCoreDir(dir);
     SDL_CreateDirectory(dir);
     char core[SDL_LIBRETRO_MAX_PATH];
@@ -620,6 +687,7 @@ static int SDLCALL test_DRCDisable(void *arg) {
     SDLTest_AssertCheck(ratio == 1.0f, "Frequency ratio back to plain speed, got %f", ratio);
 
     SDL_Libretro_Destroy(lr);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
     return TEST_COMPLETED;
 #endif
 }
@@ -800,6 +868,7 @@ static int SDLCALL test_GamepadEvents(void *arg) {
 
     SDL_DetachVirtualJoystick(jid1);
     SDL_DetachVirtualJoystick(jid2);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     return TEST_COMPLETED;
 }
 
@@ -1986,16 +2055,16 @@ static int SDLCALL test_LoadCore(void *arg) {
 
     // LoadCore ensures the save and system directories exist before the core
     // needs them.
-    SDL_RemovePath("/tmp/sdl_libretro_test_saves");
-    SDL_RemovePath("/tmp/sdl_libretro_test_system");
-    SDL_Libretro_SetSaveDirectory(lr, "/tmp/sdl_libretro_test_saves");
-    SDL_Libretro_SetSystemDirectory(lr, "/tmp/sdl_libretro_test_system");
-    SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/sdl_libretro_test_saves", NULL) == false, "Save directory absent before LoadCore");
-    SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/sdl_libretro_test_system", NULL) == false, "System directory absent before LoadCore");
+    SDL_RemovePath(test_Path("sdl_libretro_test_saves"));
+    SDL_RemovePath(test_Path("sdl_libretro_test_system"));
+    SDL_Libretro_SetSaveDirectory(lr, test_Path("sdl_libretro_test_saves"));
+    SDL_Libretro_SetSystemDirectory(lr, test_Path("sdl_libretro_test_system"));
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("sdl_libretro_test_saves"), NULL) == false, "Save directory absent before LoadCore");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("sdl_libretro_test_system"), NULL) == false, "System directory absent before LoadCore");
 
     SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, TEST_CORE_PATH) == true, "LoadCore succeeds for test_core");
-    SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/sdl_libretro_test_saves", NULL) == true, "LoadCore creates the save directory");
-    SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/sdl_libretro_test_system", NULL) == true, "LoadCore creates the system directory");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("sdl_libretro_test_saves"), NULL) == true, "LoadCore creates the save directory");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("sdl_libretro_test_system"), NULL) == true, "LoadCore creates the system directory");
     SDLTest_AssertCheck(SDL_Libretro_IsCoreReady(lr) == true, "Core is ready after load");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreName(lr), "test_core") == 0, "Core name is test_core");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetCoreVersion(lr), "1.0") == 0, "Core version is 1.0");
@@ -2022,8 +2091,8 @@ static int SDLCALL test_LoadCore(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", buf, sizeof(buf)) > 0, "GetSavePath uses core name before a game loads");
 
     SDL_Libretro_Destroy(lr);
-    SDL_RemovePath("/tmp/sdl_libretro_test_saves");
-    SDL_RemovePath("/tmp/sdl_libretro_test_system");
+    SDL_RemovePath(test_Path("sdl_libretro_test_saves"));
+    SDL_RemovePath(test_Path("sdl_libretro_test_system"));
     return TEST_COMPLETED;
 #endif
 }
@@ -2075,10 +2144,9 @@ static int SDLCALL test_LoadGame(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2173,10 +2241,9 @@ static int SDLCALL test_FrameTime(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2332,10 +2399,9 @@ static int SDLCALL test_GameInfoExt(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2376,10 +2442,9 @@ static int SDLCALL test_LoadGameNoContent(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2412,10 +2477,9 @@ static int SDLCALL test_LoadGameSpecial(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2576,10 +2640,9 @@ static int SDLCALL test_LoadGameFailure(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2625,10 +2688,9 @@ static int SDLCALL test_LoadGameIO(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2679,10 +2741,9 @@ static int SDLCALL test_LoadGameIOFullpath(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2759,10 +2820,9 @@ static int SDLCALL test_PhysFSLoadGameZip(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2853,10 +2913,9 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH, TEST_FULLPATH_ZIP_PATH, or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -2988,10 +3047,9 @@ static int SDLCALL test_PhysFSBlockExtract(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3030,10 +3088,9 @@ static int SDLCALL test_PhysFSNonZip(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3078,10 +3135,9 @@ static int SDLCALL test_PhysFSLoadGameIO(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH, TEST_CONTENT_PATH, TEST_FULLPATH_ZIP_PATH, or TEST_CONTENT_ZIP_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3170,10 +3226,9 @@ static int SDLCALL test_PhysFSPickPriority(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH, TEST_PRIORITY_ZIP_PATH, or TEST_DISC_ZIP_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3240,10 +3295,9 @@ static int SDLCALL test_PhysFSNestedDir(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_NESTED_ZIP_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3300,10 +3354,9 @@ static int SDLCALL test_PhysFSLoadSecondZip(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_SECOND_ZIP_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3370,10 +3423,9 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_NOVFS_PATH, TEST_FULLPATH_ZIP_PATH, or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3482,7 +3534,7 @@ static int SDLCALL test_PhysFSBlockExtractLibrary(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    const char* dir = "/tmp/sdl_libretro_block_extract_cores";
+    const char* dir = test_Path("sdl_libretro_block_extract_cores");
     test_RemoveCoreDir(dir);
     SDL_CreateDirectory(dir);
 
@@ -3700,10 +3752,9 @@ static int SDLCALL test_Memory(void *arg) {
     // closeio closes the stream even when the call fails.
     SDLTest_AssertCheck(SDL_Libretro_SaveSRAM_IO(NULL, nullIO, true) == false, "SaveSRAM_IO(NULL) closes the stream");
 
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3902,10 +3953,9 @@ static int SDLCALL test_SavePath(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(fresh, ".srm", path, sizeof(path)) == 0, "GetSavePath with no content 0");
     SDL_Libretro_Destroy(fresh);
 
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -3985,8 +4035,10 @@ static int SDLCALL test_LoadGameNoRenderer(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
+    // The window and renderer exist from the start, but stay unused until needed.
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     // Load a game with NO renderer set: the game runs and video is deferred.
     SDL_Libretro* lr = SDL_Libretro_Create();
@@ -4003,8 +4055,6 @@ static int SDLCALL test_LoadGameNoRenderer(void *arg) {
     SDL_Libretro_Update(lr);
 
     // Rendering with a renderer adopts it and builds the texture (deferred init).
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
     SDLTest_AssertCheck(SDL_Libretro_Render(lr, renderer, NULL) == true, "Render adopts the renderer and draws");
     SDLTest_AssertCheck(SDL_Libretro_GetRenderer(lr) == renderer, "Render stored the renderer");
     SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) != NULL, "Texture created via Render's deferred init");
@@ -4044,8 +4094,7 @@ static int SDLCALL test_MouseMotion(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
+    if (!test_InitVideo(NULL, NULL)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
@@ -4082,8 +4131,7 @@ static int SDLCALL test_MousePort(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
+    if (!test_InitVideo(NULL, NULL)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
@@ -4242,10 +4290,9 @@ static int SDLCALL test_Rotation(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -4321,10 +4368,10 @@ static int SDLCALL test_Rotation(void *arg) {
 
     // --- SaveScreenshot writes the frame as a PNG ---
     SDLTest_AssertCheck(SDL_Libretro_SaveScreenshot(NULL, NULL) == false, "SaveScreenshot(NULL) false");
-    SDLTest_AssertCheck(SDL_Libretro_SaveScreenshot(lr, "/tmp/sdl_libretro_shot.png") == true,
+    SDLTest_AssertCheck(SDL_Libretro_SaveScreenshot(lr, test_Path("sdl_libretro_shot.png")) == true,
         "SaveScreenshot writes a PNG");
-    SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/sdl_libretro_shot.png", NULL) == true, "Screenshot file exists");
-    SDL_RemovePath("/tmp/sdl_libretro_shot.png");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("sdl_libretro_shot.png"), NULL) == true, "Screenshot file exists");
+    SDL_RemovePath(test_Path("sdl_libretro_shot.png"));
 
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
@@ -4546,12 +4593,17 @@ static int SDLCALL test_SetRenderer(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* w1 = SDL_CreateWindow("test1", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* r1 = SDL_CreateRenderer(w1, NULL);
-    SDL_Window* w2 = SDL_CreateWindow("test2", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* r2 = SDL_CreateRenderer(w2, NULL);
+    SDL_Window* w1 = NULL;
+    SDL_Window* w2 = NULL;
+    SDL_Renderer* r1 = NULL;
+    SDL_Renderer* r2 = NULL;
+    if (!test_InitVideo(&w1, &r1)) return TEST_SKIPPED;
+    if (!test_CreateWindowAndRenderer(&w2, &r2)) {
+        SDL_DestroyRenderer(r1);
+        SDL_DestroyWindow(w1);
+        SDL_Quit();
+        return TEST_SKIPPED;
+    }
 
     SDL_Libretro* lr = SDL_Libretro_Create();
 
@@ -4891,7 +4943,7 @@ static int SDLCALL test_Microphone(void *arg) {
 
     SDL_Libretro_Destroy(lr);
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    return TEST_COMPLETED;
+    return first != NULL ? TEST_COMPLETED : TEST_SKIPPED;
 #endif
 }
 
@@ -4924,6 +4976,7 @@ static int SDLCALL test_AudioInitPausedRewind(void *arg) {
     SDLTest_AssertCheck(lr->core.audioStream != NULL, "Audio stream open after rewind reinit");
 
     SDL_Libretro_Destroy(lr);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
     return TEST_COMPLETED;
 #endif
 }
@@ -4951,6 +5004,7 @@ static int SDLCALL test_AudioZeroSampleRate(void *arg) {
     SDLTest_AssertCheck(lr->core.audioStream && SDL_GetAudioStreamFormat(lr->core.audioStream, &spec, NULL) && spec.freq == 48000, "Audio stream opened at 48000 Hz (%d)", spec.freq);
 
     SDL_Libretro_Destroy(lr);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
     return TEST_COMPLETED;
 #endif
 }
@@ -4992,6 +5046,7 @@ static int SDLCALL test_AudioQueueOverflow(void *arg) {
     SDLTest_AssertCheck(queued > cap - (int)sizeof(buf), "Overflowing batch partially queued (%d > %d)", queued, cap - (int)sizeof(buf));
 
     SDL_Libretro_Destroy(lr);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
     return TEST_COMPLETED;
 #endif
 }
@@ -5045,6 +5100,7 @@ static int SDLCALL test_AudioSingleSampleFlush(void *arg) {
     SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
     lr->core.symbols = symbols;
     SDL_Libretro_Destroy(lr);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
     return TEST_COMPLETED;
 #endif
 }
@@ -5055,10 +5111,9 @@ static int SDLCALL test_PixelFormats(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
     return TEST_COMPLETED;
 #else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_SetRenderer(lr, renderer);
@@ -5764,6 +5819,7 @@ static int SDLCALL test_Events(void *arg) {
 #endif
 
     SDL_Libretro_Destroy(lr);
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
     return TEST_COMPLETED;
 }
 
@@ -5853,14 +5909,14 @@ static int SDLCALL test_Menu(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetMenuUserData(NULL) == NULL, "GetMenuUserData(NULL) NULL");
     SDL_Libretro_MenuScreenshotClicked(NULL, NULL);
 
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
+    // The window and renderer exist from the start, but stay unused until needed.
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDLTest_AssertCheck(SDL_Libretro_CreateMenu(lr) == NULL, "CreateMenu without a renderer returns NULL");
 
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
     SDL_Libretro_SetRenderer(lr, renderer);
 
     SDL_LibretroMenu* menu = SDL_Libretro_CreateMenu(lr);
@@ -6580,7 +6636,7 @@ static int SDLCALL test_Menu(void *arg) {
 
         // About lists the cores that can be loaded, skipping a .info file
         // whose core library is missing.
-        const char* aboutCoreDir = "/tmp/sdl_libretro_about_cores";
+        const char* aboutCoreDir = test_Path("sdl_libretro_about_cores");
         test_RemoveCoreDir(aboutCoreDir);
         SDL_CreateDirectory(aboutCoreDir);
         char aboutCorePath[SDL_LIBRETRO_MAX_PATH];
@@ -6607,7 +6663,7 @@ static int SDLCALL test_Menu(void *arg) {
 #ifndef __EMSCRIPTEN__
         // The Load Game filter holds every core's extensions, however many
         // there are, listing an extension shared by several cores just once.
-        const char* filterCoreDir = "/tmp/sdl_libretro_filter_cores";
+        const char* filterCoreDir = test_Path("sdl_libretro_filter_cores");
         char previousCoreDir[SDL_LIBRETRO_MAX_PATH];
         SDL_strlcpy(previousCoreDir, lr->coreDirectory, sizeof(previousCoreDir));
         test_RemoveCoreDir(filterCoreDir);
@@ -6785,10 +6841,9 @@ static int SDLCALL test_Menu(void *arg) {
 }
 #if defined(TEST_CORE_PATH) && defined(TEST_CORE_NOVFS_PATH) && defined(TEST_CONTENT_PATH)
 static int SDLCALL test_MenuCorePicker(void *arg) {
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+    SDL_Window* window = NULL;
+    SDL_Renderer* renderer = NULL;
+    if (!test_InitVideo(&window, &renderer)) return TEST_SKIPPED;
 
     // Write .info files next to the built test cores so the directory scan
     // offers two candidates for .txt content.
@@ -7014,9 +7069,15 @@ int main(int argc, char *argv[]) {
     };
 
     SDLTest_CommonState *state = SDLTest_CommonCreateState(argv, 0);
+    if (!test_CreateScratchDir()) {
+        SDL_Log("Could not create the scratch directory '%s': %s", test_scratchDir, SDL_GetError());
+        SDLTest_CommonDestroyState(state);
+        return 1;
+    }
     SDLTest_TestSuiteRunner *runner = SDLTest_CreateTestSuiteRunner(state, suites);
     int result = SDLTest_ExecuteTestSuiteRunner(runner);
     SDLTest_DestroyTestSuiteRunner(runner);
+    SDL_Libretro_RemoveTree(test_scratchDir);
     SDLTest_CommonDestroyState(state);
 
     return result;

@@ -125,6 +125,9 @@ RETRO_API bool test_core_get_initial_disk(unsigned *index, char *path, size_t pa
  * [57] full_path matches info[1].path, [58] dir != NULL. */
 static uint8_t game_info_probe[64];
 
+/* Test hook: the last device set per port, read via test_core_get_port_device(). */
+static unsigned port_devices[16];
+
 /* Probe the trivial environment queries and record the results in
  * game_info_probe[18..23] for the frontend test to assert on. */
 static void probe_env_queries(void) {
@@ -266,6 +269,20 @@ RETRO_API void retro_init(void) {
     memset(framebuffer, 0, sizeof(framebuffer));
     memset(save_ram, 0, sizeof(save_ram));
     memset(state_data, 0, sizeof(state_data));
+
+    // The statics only reset by themselves when the library is really unloaded
+    // between loads, so start every session from the same state.
+    game_loaded = false;
+    disk_count = 1;
+    disk_index = 0;
+    disk_ejected = false;
+    memset(disk_paths, 0, sizeof(disk_paths));
+    memset(disk_data, 0, sizeof(disk_data));
+    memset(disk_sizes, 0, sizeof(disk_sizes));
+    disk_initial_index = (unsigned)-1;
+    disk_initial_path[0] = '\0';
+    memset(game_info_probe, 0, sizeof(game_info_probe));
+    memset(port_devices, 0, sizeof(port_devices));
 }
 
 RETRO_API void retro_deinit(void) {}
@@ -293,8 +310,6 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info) {
     info->timing.sample_rate = 44100.0;
 }
 
-/* Test hook: the last device set per port, read via test_core_get_port_device(). */
-static unsigned port_devices[16];
 
 RETRO_API unsigned test_core_get_port_device(unsigned port) {
     return port < 16 ? port_devices[port] : RETRO_DEVICE_NONE;
@@ -325,9 +340,10 @@ RETRO_API void retro_run(void) {
 
     if (video_cb) video_cb(framebuffer, WIDTH, HEIGHT, WIDTH * sizeof(uint16_t));
 
-    int16_t audio[882 * 2];
+    // 44100 Hz at 60 fps is 735 frames of audio per video frame.
+    int16_t audio[735 * 2];
     memset(audio, 0, sizeof(audio));
-    if (audio_batch_cb) audio_batch_cb(audio, 882);
+    if (audio_batch_cb) audio_batch_cb(audio, 735);
 
     struct retro_led_interface led_iface = {0};
     if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_LED_INTERFACE, &led_iface) && led_iface.set_led_state) {
