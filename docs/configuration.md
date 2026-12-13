@@ -85,8 +85,8 @@ SDL_RenderPresent(renderer);
 | Fullscreen | `F11` |
 | Mute, Reset, Quit | Unbound |
 
-Save State, Load State and Screenshot report success or failure as an on-screen message (`SDL_Libretro_SetMessage()`). The Screenshot hotkey writes `<content name>-<YYYYMMDD>-<HHMMSS>.png` to the save directory, adding `-1`, `-2`, ... rather than overwriting a screenshot from the same second.
+Save State, Load State and Screenshot report success or failure as an on-screen message (`SDL_Libretro_SetMessage()`). The Screenshot hotkey and the menu's Screenshot entry write `<content name>-<YYYYMMDD>-<HHMMSS>.png` to the save directory, adding `-1`, `-2`, ... rather than overwriting a screenshot from the same second.
 
-The Menu hotkey opens the menu at any time, but only closes it while a game is running, and not while its key is being typed into a text field. Settings > Hot Keys won't bind it to a key the menu navigates with (the arrow keys, Enter and Escape). The Quit hotkey does nothing on the web, where there is nothing to quit to, and isn't listed there.
+The Menu hotkey opens the menu at any time, but only closes it while a game is running, and not while its key is being typed into a text field. It can't be bound to a key the menu navigates with (the arrow keys, Enter, Escape and Shift). The Quit hotkey does nothing on the web, where there is nothing to quit to, and isn't listed there.
 
 Disable Hotkeys (or `SDL_Libretro_SetMenuHotkeysEnabled(menu, false)`) passes every key through to the core, for cores that use them; only the Menu hotkey stays live.

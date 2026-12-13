@@ -1558,8 +1558,8 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
     }
 
     if (hotkey == SDL_LIBRETRO_MENU_HOTKEY_MENU && !capturing && !typing && !captureRelease) {
-        if (!pressed) {
-            SDL_Libretro_MenuHotkeyToggle(menu);
+        if (!pressed && (!menu->open || SDL_Libretro_IsGameReady(menu->lr))) {
+            SDL_Libretro_ToggleMenu(menu);
         }
         return true;
     }
