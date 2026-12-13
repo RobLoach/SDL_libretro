@@ -1592,10 +1592,7 @@ static void SDL_Libretro_Tick(SDL_Libretro* lr, retro_usec_t frameTimeUsec) {
  * the core has requested shutdown, and a negative speed steps backwards
  * through the rewind buffer when rewind is enabled.
  *
- * Expired on-screen messages are also dropped here, whether or not a game is
- * loaded or running.
- *
- * @param lr the libretro context. Does nothing when lr is NULL; nothing runs when no game is loaded.
+ * @param lr the libretro context. Does nothing when lr is NULL, and only expires on-screen messages when no game is loaded.
  *
  * @see SDL_Libretro_SetSpeed()
  * @see SDL_Libretro_Render()
@@ -1603,7 +1600,7 @@ static void SDL_Libretro_Tick(SDL_Libretro* lr, retro_usec_t frameTimeUsec) {
 void SDL_Libretro_Update(SDL_Libretro* lr) {
     if (!lr) return;
 
-    // Expire on-screen messages, withdrawing their unpolled events. Done first so it still happens while paused or with no game loaded.
+    // Expire on-screen messages first, so it happens with no game loaded too.
     SDL_Libretro_OsdExpire(lr);
 
     // Once the core asks to shut down, it doesn't expect to run again.

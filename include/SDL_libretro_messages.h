@@ -40,22 +40,16 @@ static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durat
     if (durationSec > (double)SDL_MAX_UINT32) durationSec = (double)SDL_MAX_UINT32;
     Uint64 endMs = SDL_GetTicks() + (Uint64)(durationSec * 1000.0);
 
-    Uint64 now = SDL_GetTicks();
+    // Drop expired messages first: one that is set again is then new, and the
+    // queue stays in the order the messages were added.
+    SDL_Libretro_OsdExpire(lr);
+
     for (int i = 0; i < lr->osdQueueCount; i++) {
-        if (lr->osdQueue[i].msg && SDL_strcmp(lr->osdQueue[i].msg, msg) == 0) {
-            bool expired = now > lr->osdQueue[i].endTimeMs;
+        if (SDL_strcmp(lr->osdQueue[i].msg, msg) == 0) {
             lr->osdQueue[i].endTimeMs = endMs;
             lr->osdQueue[i].priority = priority;
             lr->osdQueue[i].type = type;
             lr->osdQueue[i].progress = progress;
-            lr->osdQueue[i].sequence = ++lr->osdSequence;
-            // An expired entry that hasn't been freed yet is a new message as
-            // far as the application can tell, so report it again, dropping
-            // any event still queued from its first showing.
-            if (expired) {
-                SDL_FilterEvents(SDL_Libretro_OsdKeepEvent, lr->osdQueue[i].msg);
-                SDL_Libretro_PushEvent(lr, SDL_EVENT_LIBRETRO_MESSAGE, lr->osdQueue[i].msg);
-            }
             return;
         }
     }
@@ -64,34 +58,22 @@ static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durat
     char* dup = SDL_strdup(msg);
     if (!dup) return;
 
-    int slot = -1;
-    for (int i = 0; i < lr->osdQueueCount; i++) {
-        if (now > lr->osdQueue[i].endTimeMs) {
-            SDL_Libretro_OsdFree(&lr->osdQueue[i]);
-            slot = i;
-            break;
+    if (lr->osdQueueCount >= lr->osdQueueCapacity) {
+        int newCap = lr->osdQueueCapacity ? lr->osdQueueCapacity * 2 : SDL_LIBRETRO_OSD_INITIAL_CAPACITY;
+        SDL_LibretroOsdEntry* newQueue = (SDL_LibretroOsdEntry*)SDL_realloc(lr->osdQueue, (size_t)newCap * sizeof(SDL_LibretroOsdEntry));
+        if (!newQueue) {
+            SDL_free(dup);
+            return;
         }
+        lr->osdQueue = newQueue;
+        lr->osdQueueCapacity = newCap;
     }
-
-    if (slot < 0) {
-        if (lr->osdQueueCount >= lr->osdQueueCapacity) {
-            int newCap = lr->osdQueueCapacity ? lr->osdQueueCapacity * 2 : SDL_LIBRETRO_OSD_INITIAL_CAPACITY;
-            SDL_LibretroOsdEntry* newQueue = (SDL_LibretroOsdEntry*)SDL_realloc(lr->osdQueue, (size_t)newCap * sizeof(SDL_LibretroOsdEntry));
-            if (!newQueue) {
-                SDL_free(dup);
-                return;
-            }
-            lr->osdQueue = newQueue;
-            lr->osdQueueCapacity = newCap;
-        }
-        slot = lr->osdQueueCount++;
-    }
+    int slot = lr->osdQueueCount++;
     lr->osdQueue[slot].msg = dup;
     lr->osdQueue[slot].endTimeMs = endMs;
     lr->osdQueue[slot].priority = priority;
     lr->osdQueue[slot].type = type;
     lr->osdQueue[slot].progress = progress;
-    lr->osdQueue[slot].sequence = ++lr->osdSequence;
 
     // Report the new message; data2 stays valid while it's queued.
     SDL_Libretro_PushEvent(lr, SDL_EVENT_LIBRETRO_MESSAGE, lr->osdQueue[slot].msg);
@@ -101,8 +83,6 @@ static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durat
  * @internal
  * Expires old on-screen-display messages from the OSD queue, withdrawing their
  * pending SDL_EVENT_LIBRETRO_MESSAGE events.
- *
- * Runs from SDL_Libretro_Update() and SDL_Libretro_GetMessageCount().
  */
 static void SDL_Libretro_OsdExpire(SDL_Libretro* lr) {
     Uint64 now = SDL_GetTicks();
@@ -124,19 +104,19 @@ static void SDL_Libretro_OsdExpire(SDL_Libretro* lr) {
 /**
  * @internal
  * Gets the message index of the highest priority message. Among equal
- * priorities, the most recently set message wins.
+ * priorities the newest wins; the queue is in the order messages were added.
  *
  * @returns the message index, or -1 if none.
  */
 static int SDL_Libretro_OsdFindTop(const SDL_Libretro* lr) {
     Uint64 now = SDL_GetTicks();
     int best = -1;
+    unsigned bestPri = 0;
 
     for (int i = 0; i < lr->osdQueueCount; i++) {
-        const SDL_LibretroOsdEntry* entry = &lr->osdQueue[i];
-        if (now > entry->endTimeMs) continue;
-        if (best == -1 || entry->priority > lr->osdQueue[best].priority ||
-            (entry->priority == lr->osdQueue[best].priority && entry->sequence > lr->osdQueue[best].sequence)) {
+        if (now > lr->osdQueue[i].endTimeMs) continue;
+        if (lr->osdQueue[i].priority >= bestPri) {
+            bestPri = lr->osdQueue[i].priority;
             best = i;
         }
     }
@@ -157,7 +137,7 @@ static void SDL_Libretro_FreeMessages(SDL_Libretro* lr) {
  * Add a message to be displayed within the libretro context.
  *
  * The message is copied. Setting a message that is already queued refreshes
- * its duration instead of adding a duplicate, and makes it the newest.
+ * its duration instead of adding a duplicate.
  *
  * @param lr the libretro context.
  * @param msg the message to display, or NULL or an empty string to clear all queued messages.
@@ -180,8 +160,8 @@ void SDL_Libretro_SetMessage(SDL_Libretro* lr, const char* msg, double duration)
 /**
  * Gets the most relevant libretro message to display from the queue.
  *
- * This is the highest priority message that has not yet expired, and the most
- * recently set one among equal priorities. The string is
+ * This is the highest priority message that has not yet expired, and the newest
+ * of those when priorities are equal. The string is
  * owned by the context and stays valid until the message expires or is replaced.
  *
  * @param lr the libretro context.
