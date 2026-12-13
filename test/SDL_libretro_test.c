@@ -2120,7 +2120,7 @@ static int SDLCALL test_LoadCore(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, NULL) == NULL, "GetMemoryData NULL without a game");
     SDLTest_AssertCheck(SDL_Libretro_GetMemoryMapCount(lr) == 0, "No memory map without a game");
     SDLTest_AssertCheck(SDL_Libretro_Reset(lr) == false, "Reset fails without a game");
-    SDLTest_AssertCheck(SDL_Libretro_SaveState(lr, "should_not_exist.state") == false, "SaveState fails without a game");
+    SDLTest_AssertCheck(SDL_Libretro_SaveState(lr, test_Path("should_not_exist.state")) == false, "SaveState fails without a game");
 
     // The LoadCore content-name default makes GetSavePath usable before a game loads.
     char buf[256];
@@ -2208,7 +2208,7 @@ static int SDLCALL test_LoadGame(void *arg) {
 
     SDLTest_AssertCheck(SDL_Libretro_SaveState(lr, test_Path("test_state.state")) == true, "SaveState succeeds");
     SDLTest_AssertCheck(SDL_Libretro_LoadState(lr, test_Path("test_state.state")) == true, "LoadState succeeds");
-    SDLTest_AssertCheck(SDL_GetPathInfo("test_state.state.tmp", NULL) == false, "SaveState leaves no temp file");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("test_state.state.tmp"), NULL) == false, "SaveState leaves no temp file");
 
     // A failed save leaves the previous one intact.
     bool (*serialize)(void*, size_t) = lr->core.symbols.retro_serialize;
@@ -2217,7 +2217,7 @@ static int SDLCALL test_LoadGame(void *arg) {
     lr->core.symbols.retro_serialize = serialize;
     SDL_PathInfo stateInfo;
     SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("test_state.state"), &stateInfo) && stateInfo.size == 128, "Failed save keeps the previous state");
-    SDLTest_AssertCheck(SDL_GetPathInfo("test_state.state.tmp", NULL) == false, "Failed save removes its temp file");
+    SDLTest_AssertCheck(SDL_GetPathInfo(test_Path("test_state.state.tmp"), NULL) == false, "Failed save removes its temp file");
     SDLTest_AssertCheck(SDL_Libretro_LoadState(lr, test_Path("test_state.state")) == true, "Previous state still loads");
     SDL_RemovePath(test_Path("test_state.state"));
 
@@ -2638,8 +2638,8 @@ static int SDLCALL test_LoadGameSpecial(void *arg) {
 
     // The "sgb" subsystem expects two ROMs. ROM 0 (need_fullpath=false) is read
     // into memory by the frontend; ROM 1 (need_fullpath=true) is passed by path.
-    const char* rom0 = "test_sgb_rom0.gb";
-    const char* rom1 = "test_sgb_rom1.sfc";
+    const char* rom0 = test_Path("test_sgb_rom0.gb");
+    const char* rom1 = test_Path("test_sgb_rom1.sfc");
     const unsigned char rom0Bytes[] = { 0xDE, 0xAD, 0xBE, 0xEF };
     SDL_IOStream* io0 = SDL_IOFromFile(rom0, "wb");
     SDL_WriteIO(io0, rom0Bytes, sizeof(rom0Bytes));
@@ -2821,7 +2821,7 @@ static int SDLCALL test_LoadGameFailure(void *arg) {
     // What the core set up while rejecting content doesn't outlive the load:
     // the test core registers a memory map and asks to shut down first.
     SDL_Libretro_UnloadGame(lr);
-    const char* rejected = "/tmp/sdl_libretro_fail_shutdown.txt";
+    const char* rejected = test_Path("sdl_libretro_fail_shutdown.txt");
     SDLTest_AssertCheck(SDL_SaveFile(rejected, "REJECT", 6) == true, "Rejected content created");
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, rejected) == false, "The core rejects the content");
     SDLTest_AssertCheck(SDL_Libretro_GetRotation(lr) == 0, "A rejected load leaves no rotation, got %d", SDL_Libretro_GetRotation(lr));
@@ -4139,7 +4139,7 @@ static int SDLCALL test_PathHelpers(void *arg) {
     SDL_memset(&lr->core, 0, sizeof(lr->core));
 
     // A core whose name contains a dot is still found by name.
-    const char* dir = "/tmp/sdl_libretro_dotted_cores";
+    const char* dir = test_Path("sdl_libretro_dotted_cores");
     test_RemoveCoreDir(dir);
     SDL_CreateDirectory(dir);
     char core[SDL_LIBRETRO_MAX_PATH];
@@ -4509,7 +4509,7 @@ static int SDLCALL test_PointerLightgun(void *arg) {
 // Assert that a screenshot has the same pixels as SDL_Libretro_Render() draws,
 // for a small frame where every pixel is different.
 static void CheckRotatedScreenshot(SDL_Libretro* lr, SDL_Renderer* renderer, int rot) {
-    const char* path = "/tmp/sdl_libretro_shot_rotated.png";
+    const char* path = test_Path("sdl_libretro_shot_rotated.png");
     uint16_t frame[4 * 6];
     for (int i = 0; i < 4 * 6; i++) frame[i] = (uint16_t)(i * 2521 + 77);
     SDL_Libretro_VideoRefresh(frame, 6, 4, 6 * sizeof(uint16_t));
@@ -5717,7 +5717,7 @@ static int SDLCALL test_SetVFS(void *arg) {
     SDLTest_AssertCheck(h != NULL && lr->vfs_interface.read(h, buf, 6) == 6 && SDL_memcmp(buf, "SETVFS", 6) == 0,
         "PhysFS VFS opens files outside PhysFS");
     if (h) lr->vfs_interface.close(h);
-    struct retro_vfs_dir_handle* base = lr->vfs_interface.opendir(SDL_GetBasePath(), true);
+    struct retro_vfs_dir_handle* base = lr->vfs_interface.opendir(test_scratchDir, true);
     bool baseListed = false;
     while (base && lr->vfs_interface.readdir(base)) {
         if (SDL_strcmp(lr->vfs_interface.dirent_get_name(base), "test_set_vfs.vfs") == 0) {
