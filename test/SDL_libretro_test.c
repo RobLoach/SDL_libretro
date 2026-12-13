@@ -3817,6 +3817,28 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
     test_fakeTicksNS += 35 * SDL_NS_PER_SECOND;
     SDL_Libretro_Update(lr);
     SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "Unchanged SRAM isn't saved again");
+
+    // A save that fails isn't retried until the next interval.
+    char tmpPath[1024];
+    SDL_snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", srmPath);
+    SDL_CreateDirectory(tmpPath);
+    if (sram && size >= 4) SDL_memcpy(sram, "FAIL", 4);
+    test_fakeTicksNS += 35 * SDL_NS_PER_SECOND;
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "SRAM can't be saved while its temporary file is blocked");
+    SDLTest_AssertCheck(lr->core.sramSavedNS == test_fakeTicksNS, "A failed SRAM save waits for the next interval");
+    SDL_RemovePath(tmpPath);
+    test_fakeTicksNS += 1 * SDL_NS_PER_SECOND;
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "A failed SRAM save isn't retried right away");
+    test_fakeTicksNS += 30 * SDL_NS_PER_SECOND;
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(SDL_GetPathInfo(srmPath, NULL), "A failed SRAM save is retried after the interval");
+
+    // Unloading doesn't rewrite SRAM that hasn't changed since.
+    SDL_RemovePath(srmPath);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "Unloading doesn't rewrite unchanged SRAM");
     test_fakeTicksNS = 0;
 
 #ifdef TEST_FULLPATH_ZIP_PATH
@@ -3845,6 +3867,100 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
 #endif
 
     SDL_Libretro_Destroy(lr);
+    SDL_RemovePath(srmPath);
+    SDL_RemovePath(saveDir);
+    return TEST_COMPLETED;
+#endif
+}
+
+/* SRAM auto-save keeps a copy of a .srm file it didn't load before replacing it. */
+static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
+    (void)arg;
+#if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_PATH)
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    char saveDir[1024], srmPath[1024], bakPath[1024];
+    SDL_snprintf(saveDir, sizeof(saveDir), "%ssram_backup_test", SDL_GetBasePath());
+    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", saveDir);
+    SDL_snprintf(bakPath, sizeof(bakPath), "%s.bak", srmPath);
+    SDL_CreateDirectory(saveDir);
+    SDL_RemovePath(srmPath);
+    SDL_RemovePath(bakPath);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetSRAMAutoSave(lr, true);
+    SDL_Libretro_SetSaveDirectory(lr, saveDir);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+
+    // A file larger than the core's SRAM only loads in part.
+    char big[100];
+    SDL_memset(big, 'B', sizeof(big));
+    SDLTest_AssertCheck(SDL_SaveFile(srmPath, big, sizeof(big)), "Wrote an oversized SRAM file");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds");
+    size_t size = 0;
+    unsigned char* sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram != NULL && size >= 4 && size < sizeof(big) && sram[0] == 'B', "The start of the oversized file loaded");
+
+    // Untouched, it's left alone: no rewrite and no backup.
+    SDL_Libretro_UnloadGame(lr);
+    size_t fileSize = 0;
+    char* file = (char*)SDL_LoadFile(srmPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize == sizeof(big), "Unchanged SRAM leaves the oversized file as it was");
+    SDL_free(file);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(bakPath, NULL), "No backup without a save");
+
+    // Once SRAM changes, the original is kept as .bak before it's replaced.
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds again");
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    if (sram && size >= 4) SDL_memcpy(sram, "SAVE", 4);
+    SDL_Libretro_UnloadGame(lr);
+    file = (char*)SDL_LoadFile(bakPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize == sizeof(big) && SDL_memcmp(file, big, sizeof(big)) == 0, "The oversized file is kept as %s", bakPath);
+    SDL_free(file);
+    file = (char*)SDL_LoadFile(srmPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize == size && SDL_memcmp(file, "SAVE", 4) == 0, "The new SRAM is saved");
+    SDL_free(file);
+
+    // A file that loaded in full is replaced without a backup.
+    SDL_RemovePath(bakPath);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds a third time");
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "SAVE", 4) == 0, "The saved SRAM loads");
+    if (sram && size >= 4) SDL_memcpy(sram, "NEXT", 4);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(bakPath, NULL), "No backup of a file that loaded in full");
+
+    // Turning auto-save on with a game already loaded doesn't load the file,
+    // so it's kept too.
+    SDL_Libretro_SetSRAMAutoSave(lr, false);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds without auto-save");
+    SDL_Libretro_SetSRAMAutoSave(lr, true);
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    if (sram && size >= 4) SDL_memcpy(sram, "LATE", 4);
+    SDL_Libretro_UnloadGame(lr);
+    file = (char*)SDL_LoadFile(bakPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "NEXT", 4) == 0, "The file that wasn't loaded is kept as .bak");
+    SDL_free(file);
+    file = (char*)SDL_LoadFile(srmPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "LATE", 4) == 0, "SRAM is saved after enabling auto-save late");
+    SDL_free(file);
+
+    // When the backup can't be made, the file isn't replaced.
+    SDL_RemovePath(bakPath);
+    SDL_CreateDirectory(bakPath);
+    SDL_Libretro_SetSRAMAutoSave(lr, false);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds without auto-save again");
+    SDL_Libretro_SetSRAMAutoSave(lr, true);
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    if (sram && size >= 4) SDL_memcpy(sram, "LOST", 4);
+    SDL_Libretro_UnloadGame(lr);
+    file = (char*)SDL_LoadFile(srmPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "LATE", 4) == 0, "A file that can't be backed up isn't replaced");
+    SDL_free(file);
+
+    SDL_Libretro_Destroy(lr);
+    SDL_RemovePath(bakPath);
     SDL_RemovePath(srmPath);
     SDL_RemovePath(saveDir);
     return TEST_COMPLETED;
@@ -7084,6 +7200,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_Rewind,           "Rewind buffer setup and speed"),
     LIBRETRO_TEST_CASE(test_RewindBuffer,     "Rewind codec round-trip and capture/step"),
     LIBRETRO_TEST_CASE(test_SRAMAutoSave,     "SRAM auto-save loads and saves with the game"),
+    LIBRETRO_TEST_CASE(test_SRAMAutoSaveBackup, "SRAM auto-save backs up a file it didn't load"),
     LIBRETRO_TEST_CASE(test_Memory,           "Memory get/set, save/load, and memory map"),
     LIBRETRO_TEST_CASE(test_PathHelpers,      "Path splitting and core name lookup"),
     LIBRETRO_TEST_CASE(test_SavePath,         "Derived save path and game reload"),

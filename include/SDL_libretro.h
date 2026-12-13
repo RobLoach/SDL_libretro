@@ -744,6 +744,28 @@ typedef struct SDL_LibretroDiskImage {
 
 /**
  * @internal
+ * SRAM auto-save hasn't looked at the game's SRAM file yet, because SRAM
+ * auto-save was off when the game loaded. A file found at the first save
+ * wasn't loaded, so it's backed up rather than lost.
+ */
+#define SDL_LIBRETRO_SRAM_FILE_UNCHECKED 0
+
+/**
+ * @internal
+ * The game's SRAM file was missing, or holds what the core loaded or last
+ * saved, so it's safe to write over.
+ */
+#define SDL_LIBRETRO_SRAM_FILE_CLEAN 1
+
+/**
+ * @internal
+ * The game's SRAM file exists but didn't load in full, so it's backed up to
+ * "<file>.bak" before the first save replaces it.
+ */
+#define SDL_LIBRETRO_SRAM_FILE_UNLOADED 2
+
+/**
+ * @internal
  * The state of the loaded core and its game; zeroed whenever the core unloads.
  */
 typedef struct SDL_LibretroCoreData {
@@ -756,6 +778,7 @@ typedef struct SDL_LibretroCoreData {
     Uint64 lastTickNS; /**< Wall-clock of the previous RunFrame (SDL_GetTicksNS); 0 until first call, reset with the game. */
     Uint64 sramSavedNS; /**< When SRAM was last loaded, saved, or checked for the auto-save interval (SDL_GetTicksNS). */
     Uint32 sramSavedCRC; /**< CRC-32 of SRAM as of sramSavedNS, so unchanged SRAM isn't rewritten. */
+    int sramFile; /**< How the game's SRAM file relates to the core's SRAM: one of SDL_LIBRETRO_SRAM_FILE_*; reset with each game load. */
     unsigned width, height;
     unsigned reportedWidth, reportedHeight; /**< The video size last announced with SDL_EVENT_LIBRETRO_GEOMETRY_CHANGED, so one change isn't reported twice. */
     double fps;
