@@ -3512,6 +3512,64 @@ static int SDLCALL test_Memory(void *arg) {
 #endif
 }
 
+static int SDLCALL test_PathHelpers(void *arg) {
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    char name[64];
+
+    // The base name follows whichever separator comes last.
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "C:/roms\\game.gb", false) == 4 && SDL_strcmp(name, "game") == 0,
+        "Mixed separators: backslash last, got '%s'", name);
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "C:\\roms/game.gb", true) == 7 && SDL_strcmp(name, "game.gb") == 0,
+        "Mixed separators: slash last, got '%s'", name);
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "game.gb", false) == 4 && SDL_strcmp(name, "game") == 0,
+        "No separator, got '%s'", name);
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "roms/", true) == 0 && name[0] == '\0', "Trailing separator has no file name");
+
+    // The extension is stripped from the source rather than the truncated copy.
+    char tiny[6];
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(tiny, sizeof(tiny), "/roms/a.long name.gb", false) == 5 && SDL_strcmp(tiny, "a.lon") == 0,
+        "Truncated name keeps its stem, got '%s'", tiny);
+
+    // Only the base name is searched for an extension.
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetExtension("/home/u/.local/roms/game"), "") == 0, "No extension under a dotted directory");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetExtension("C:\\roms.old\\game"), "") == 0, "No extension under a dotted backslash directory");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetExtension("/home/u/.local/roms/game.GB"), "GB") == 0, "Extension of the base name");
+
+    // Content identity uses the same split.
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL);
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && SDL_strcmp(lr->core.contentDir, "C:/roms") == 0 && SDL_strcmp(lr->core.contentExt, "gb") == 0,
+        "Mixed separators identity, got '%s' in '%s' (%s)", lr->core.contentName, lr->core.contentDir, lr->core.contentExt);
+    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL);
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && lr->core.contentExt[0] == '\0',
+        "Extensionless content under a dotted directory, got '%s' (%s)", lr->core.contentName, lr->core.contentExt);
+    SDL_memset(&lr->core, 0, sizeof(lr->core));
+
+    // A core whose name contains a dot is still found by name.
+    const char* dir = "/tmp/sdl_libretro_dotted_cores";
+    test_RemoveCoreDir(dir);
+    SDL_CreateDirectory(dir);
+    char core[SDL_LIBRETRO_MAX_PATH];
+    SDL_snprintf(core, sizeof(core), "%s/dotted%s", dir, SDL_LIBRETRO_CORE_EXTENSION);
+    SDL_CopyFile(TEST_CORE_PATH, core);
+    test_WriteCoreInfo(dir, "dotted", "Dotted 2003 (0.78)", "none", NULL);
+    SDL_Libretro_SetCoreDirectory(lr, dir);
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, "Dotted 2003 (0.78)") == true, "LoadCore by a name containing a dot: %s", SDL_GetError());
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, core) == 0, "Name resolved to the library path, got '%s'", lr->core.corePath);
+    SDL_Libretro_UnloadCore(lr);
+
+    // Anything that is not a library name is still treated as a path.
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, core) == true, "LoadCore by path: %s", SDL_GetError());
+
+    SDL_Libretro_Destroy(lr);
+    test_RemoveCoreDir(dir);
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_SavePath(void *arg) {
 #if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_PATH)
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
@@ -3538,6 +3596,12 @@ static int SDLCALL test_SavePath(void *arg) {
 
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", path, sizeof(path)) > 0, "GetSavePath derives a path with content");
     SDLTest_AssertCheck(SDL_strstr(path, "test_saves") != NULL && SDL_strstr(path, ".srm") != NULL, "Derived path uses save dir and extension: %s", path);
+
+    // A path that does not fit fails rather than naming a different file.
+    char small[12];
+    SDL_ClearError();
+    SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", small, sizeof(small)) == 0 && small[0] == '\0', "GetSavePath fails when truncated");
+    SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "GetSavePath truncation sets an error");
     SDL_RemovePath("test_saves"); // created by SetSaveDirectory above
 
     // LoadGame again should unload the existing game and reload cleanly.
@@ -6157,6 +6221,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_RewindBuffer,     "Rewind codec round-trip and capture/step"),
     LIBRETRO_TEST_CASE(test_SRAMAutoSave,     "SRAM auto-save loads and saves with the game"),
     LIBRETRO_TEST_CASE(test_Memory,           "Memory get/set, save/load, and memory map"),
+    LIBRETRO_TEST_CASE(test_PathHelpers,      "Path splitting and core name lookup"),
     LIBRETRO_TEST_CASE(test_SavePath,         "Derived save path and game reload"),
     LIBRETRO_TEST_CASE(test_OptionVisibility, "Core options, categories, and SET_CORE_OPTIONS_DISPLAY"),
     LIBRETRO_TEST_CASE(test_UpdateOptionVisibility, "Update option visibility via core callback"),

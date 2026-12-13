@@ -1075,6 +1075,7 @@ static const struct retro_subsystem_info* SDL_Libretro_GetSubsystemByName(const 
 
 static bool SDL_Libretro_GetPrefDirectory(char* dst, size_t dstSize);
 static void SDL_Libretro_FreeDiskImages(SDL_Libretro* lr);
+static const char* SDL_Libretro_GetBaseName(const char* path);
 static const char* SDL_Libretro_GetExtension(const char* path);
 static bool SDL_Libretro_ContentNeedsFullpath(const SDL_Libretro* lr, const char* ext);
 static bool SDL_Libretro_SpillToTempFile(SDL_Libretro* lr, SDL_IOStream* src, const char* path, bool closeio, char* tempPath, size_t tempPathSize);
