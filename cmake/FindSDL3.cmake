@@ -2,24 +2,17 @@
 # https://github.com/libsdl-org/SDL
 #
 # Uses SDL3 if it's already a target (e.g. a parent project added it) or an
-# installed SDL3 package of at least the requested version (3.4 by default)
-# is found; otherwise fetches and builds a static SDL3. An installed SDL3
-# that is too old is passed over in favor of the fetched one.
+# installed SDL3 package of at least the requested version is found;
+# otherwise fetches and builds a static SDL3.
 
 if(TARGET SDL3::SDL3)
     set(SDL3_FOUND TRUE)
     return()
 endif()
 
-# The oldest SDL3 the library compiles against.
-set(_sdl_libretro_sdl3_version 3.4)
-if(SDL3_FIND_VERSION AND SDL3_FIND_VERSION VERSION_GREATER _sdl_libretro_sdl3_version)
-    set(_sdl_libretro_sdl3_version ${SDL3_FIND_VERSION})
-endif()
-
 # CONFIG mode only looks for SDL3Config.cmake, so this doesn't recurse into
 # this find module.
-find_package(SDL3 ${_sdl_libretro_sdl3_version} CONFIG QUIET)
+find_package(SDL3 ${SDL3_FIND_VERSION} CONFIG QUIET)
 if(SDL3_FOUND)
     return()
 endif()
