@@ -694,6 +694,13 @@ void SDL_Libretro_HandleEvent(SDL_Libretro* lr, const SDL_Event* event) {
             }
             break;
         }
+        case SDL_EVENT_RENDER_DEVICE_RESET: {
+            // The device reset invalidated every texture, so rebuild ours; the next frame fills it.
+            if (lr->core.gameLoaded && lr->renderer && (!lr->window || event->render.windowID == SDL_GetWindowID(lr->window))) {
+                SDL_Libretro_InitVideo(lr);
+            }
+            break;
+        }
         default:
             break;
     }
