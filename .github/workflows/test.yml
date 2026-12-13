@@ -41,9 +41,10 @@ jobs:
           - name: macOS
             os: macos-latest
             args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON
-          - name: Windows
+          # PhysFS is off: its SDL3 platform backend does not compile with MSVC.
+          - name: Windows, no PhysFS
             os: windows-latest
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON
+            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON -DSDL_LIBRETRO_PHYSFS=OFF
     steps:
       - uses: actions/checkout@v7
         with:
