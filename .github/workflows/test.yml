@@ -16,42 +16,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Per entry: "cc" picks the compiler, "cflags" is passed as CFLAGS,
-        # "args" is appended to the CMake configure line, "render-driver" sets
-        # SDL_RENDER_DRIVER for the tests, and "build-only: true" skips them.
+        # "cc" picks the compiler, "cflags" is passed as CFLAGS, "args" is added
+        # to the CMake configure line, and "build-only: true" skips the tests.
         include:
           - name: Linux GCC
             os: ubuntu-latest
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=OFF
-          - name: Linux Clang, examples
+          - name: Linux Clang
             os: ubuntu-latest
             cc: clang
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON
           - name: Linux GCC, no menu, no PhysFS
             os: ubuntu-latest
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON -DSDL_LIBRETRO_MENU=OFF -DSDL_LIBRETRO_PHYSFS=OFF
+            args: -DSDL_LIBRETRO_MENU=OFF -DSDL_LIBRETRO_PHYSFS=OFF
           - name: Linux GCC, rewind delta
             os: ubuntu-latest
             cflags: -DSDL_LIBRETRO_ENABLE_REWIND_DELTA
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=OFF
           # The software renderer keeps Mesa's GL driver, which LeakSanitizer
           # reports leaks in, out of the test process.
           - name: Linux GCC, ASan + UBSan
             os: ubuntu-latest
-            render-driver: software
             cflags: -fsanitize=address,undefined -fno-omit-frame-pointer -g
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Debug
+            render-driver: software
           # Build-only: the tests that need a renderer fail on the macOS runner.
           - name: macOS
             os: macos-latest
             build-only: true
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON
           # PhysFS is off: its SDL3 platform backend does not compile with MSVC.
           # Build-only: the tests hard-code /tmp paths.
           - name: Windows, no PhysFS
             os: windows-latest
+            args: -DSDL_LIBRETRO_PHYSFS=OFF
             build-only: true
-            args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON -DSDL_LIBRETRO_PHYSFS=OFF
     steps:
       - uses: actions/checkout@v7
         with:
@@ -89,8 +83,7 @@ jobs:
           SDL_RENDER_DRIVER: ${{ matrix.render-driver }}
         run: ctest --test-dir build -C Release --output-on-failure
 
-  # Build-only: the Emscripten demo is otherwise built just by the Docs
-  # workflow on a tag push. Keep these steps in sync with docs.yml.
+  # The web demo is otherwise built only by the Docs workflow on a tag push.
   emscripten:
     name: Emscripten
     runs-on: ubuntu-latest
@@ -99,38 +92,4 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Setup Emscripten
-        uses: emscripten-core/setup-emsdk@v16
-        with:
-          version: 6.0.12
-          actions-cache-folder: emsdk-cache
-
-      - name: Cache SDL3 (Emscripten)
-        id: sdl3-cache
-        uses: actions/cache@v6
-        with:
-          path: sdl3-install
-          key: sdl3-emscripten-3.4.18
-
-      - name: Build SDL3 with Emscripten
-        if: steps.sdl3-cache.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 --branch release-3.4.18 https://github.com/libsdl-org/SDL.git sdl3-src
-          emcmake cmake -B sdl3-build -S sdl3-src \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DSDL_SHARED=OFF \
-            -DSDL_STATIC=ON \
-            -DSDL_TESTS=OFF \
-            -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/sdl3-install
-          cmake --build sdl3-build -j
-          cmake --install sdl3-build
-
-      - name: Build Emscripten SDL_libretro
-        run: |
-          emcmake cmake -B build-em \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DSDL_LIBRETRO_DOWNLOAD_CORES=ON \
-            -DSDL_LIBRETRO_BUILD_TESTS=OFF \
-            -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON \
-            -DCMAKE_PREFIX_PATH=${{ github.workspace }}/sdl3-install
-          cmake --build build-em -j
+      - uses: ./.github/actions/emscripten
