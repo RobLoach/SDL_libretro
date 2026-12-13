@@ -1529,6 +1529,9 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
             SDL_free(nref);
             SDL_free(nscr);
             SDL_free(nenc);
+            // Turn rewind off rather than retry the allocation on every capture.
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to resize rewind buffers to %zu byte states, disabling rewind", curSize);
+            SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
             return;
         }
         SDL_free(lr->rewindReference);
