@@ -30,12 +30,6 @@ static void SDL_Libretro_SanitizeSectionName(char* dst, size_t dstSize, const ch
  * config is set up, so it isn't overwritten with defaults.
  * Any previously initialized config is discarded without being saved.
  *
- * Call this right after SDL_Libretro_Create() and any defaults you set, before
- * SDL_Libretro_LoadCore() and SDL_Libretro_CreateMenu(): the core and the menu
- * read their saved settings from the config once, when they are set up, and
- * can otherwise save their defaults over them. A setting changed after this
- * call replaces the saved one.
- *
  * @param lr the libretro context.
  * @param file the path of the .ini file to load from and save to. The string is copied.
  * @returns true when the config was set up, false when lr or file is NULL, the existing file can't be loaded, or on allocation failure.
@@ -167,14 +161,9 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
  * The file is "<app>.cfg" inside SDL_GetPrefPath(org, app). Any previously
  * initialized config is discarded without being saved.
  *
- * Call this right after SDL_Libretro_Create() and any defaults you set, before
- * SDL_Libretro_LoadCore() and SDL_Libretro_CreateMenu(): the core and the menu
- * read their saved settings from the config once, when they are set up, and
- * can otherwise save their defaults over them. A setting changed after this
- * call replaces the saved one. The order is: SDL_Libretro_Create(),
- * SDL_Libretro_InitConfig(), SDL_Libretro_SetRenderer(),
- * SDL_Libretro_CreateMenu(), then SDL_Libretro_LoadCore() and
- * SDL_Libretro_LoadGame().
+ * Call this after setting your own defaults, which the saved settings
+ * replace, and before SDL_Libretro_CreateMenu(), which reads its saved
+ * settings once.
  *
  * @param lr the libretro context.
  * @param org the organization name, or NULL/empty for "SDL_libretro".
