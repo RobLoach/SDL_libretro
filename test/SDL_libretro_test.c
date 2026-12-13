@@ -2847,6 +2847,20 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
         SDLTest_AssertCheck(probe[17] == 0, "Core received a path, not a data buffer");
     }
 
+    // A full-path core is handed a file, not an archive: GET_GAME_INFO_EXT
+    // names the content after that file, whatever the save files are called.
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        SDLTest_AssertCheck(ext->file_in_archive == false && ext->archive_path == NULL && ext->archive_file == NULL,
+            "No archive reported to a full-path core");
+        SDLTest_AssertCheck(ext->full_path != NULL && SDL_strcmp(ext->full_path, lr->core.contentPath) == 0,
+            "full_path is the path the core was handed");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "game") == 0,
+            "name is the content file's base name, got '%s'", ext->name ? ext->name : "(null)");
+    }
+
     // The core read the virtual path through the VFS; the bytes match the
     // file that was zipped up.
     size_t expectedSize = 0;
@@ -2988,6 +3002,20 @@ static int SDLCALL test_PhysFSNonZip(void *arg) {
         "PhysFS_LoadGame passes non-zip content through");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "txt") == 0,
         "Content extension is 'txt', got '%s'", SDL_Libretro_GetContentExtension(lr));
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        SDLTest_AssertCheck(ext->file_in_archive == false && ext->archive_path == NULL && ext->archive_file == NULL,
+            "No archive reported for plain content");
+        SDLTest_AssertCheck(ext->full_path != NULL && SDL_strcmp(ext->full_path, TEST_CONTENT_PATH) == 0,
+            "full_path is the content file, got '%s'", ext->full_path ? ext->full_path : "(null)");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "test_content") == 0,
+            "name is the content file's base name, got '%s'", ext->name ? ext->name : "(null)");
+        SDLTest_AssertCheck(ext->dir != NULL && SDL_strncmp(ext->dir, TEST_CONTENT_PATH, SDL_strlen(ext->dir)) == 0 &&
+            SDL_strcmp(TEST_CONTENT_PATH + SDL_strlen(ext->dir), "/test_content.txt") == 0,
+            "dir is the content file's directory, got '%s'", ext->dir ? ext->dir : "(null)");
+    }
     SDL_Libretro_UnloadGame(lr);
 
     // So does a content-less load.
@@ -3032,6 +3060,18 @@ static int SDLCALL test_PhysFSLoadGameIO(void *arg) {
         "Content extension is the file inside the zip, got '%s'", SDL_Libretro_GetContentExtension(lr));
     SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_CONTENT_ZIP_PATH) == 0,
         "Mount source is the stream's path, got '%s'", lr->physfsMountSource);
+
+    // An archive read from a stream may not exist on disk, so the core isn't
+    // pointed at one.
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        SDLTest_AssertCheck(ext->file_in_archive == false && ext->archive_path == NULL && ext->archive_file == NULL,
+            "No archive reported for a zip stream");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "test_content") == 0,
+            "name is the content file's base name, got '%s'", ext->name ? ext->name : "(null)");
+    }
 
     size_t expectedSize = 0;
     unsigned char* expected = (unsigned char*)SDL_LoadFile(TEST_CONTENT_PATH, &expectedSize);
@@ -3179,6 +3219,29 @@ static int SDLCALL test_PhysFSNestedDir(void *arg) {
     if (sram && sramSize >= 11) {
         SDLTest_AssertCheck(SDL_memcmp(sram, "NESTED PICK", 11) == 0,
             "Nested bytes reached the core, got '%.11s'", sram);
+    }
+
+    // A byte-oriented core is told the content sits in an archive: named after
+    // the archive, in the archive's directory, with the file's path inside it.
+    const struct retro_game_info_ext* ext = NULL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &ext) == true && ext != NULL,
+        "GET_GAME_INFO_EXT available");
+    if (ext) {
+        char zipDir[1024];
+        SDL_strlcpy(zipDir, TEST_NESTED_ZIP_PATH, sizeof(zipDir));
+        char* slash = SDL_strrchr(zipDir, '/');
+        if (slash) *slash = '\0';
+        SDLTest_AssertCheck(ext->file_in_archive == true, "file_in_archive set for a zip loaded from a path");
+        SDLTest_AssertCheck(ext->archive_path != NULL && SDL_strcmp(ext->archive_path, TEST_NESTED_ZIP_PATH) == 0,
+            "archive_path is the zip, got '%s'", ext->archive_path ? ext->archive_path : "(null)");
+        SDLTest_AssertCheck(ext->archive_file != NULL && SDL_strcmp(ext->archive_file, "sub/dir/nested.txt") == 0,
+            "archive_file is the path inside the zip, got '%s'", ext->archive_file ? ext->archive_file : "(null)");
+        SDLTest_AssertCheck(ext->dir != NULL && SDL_strcmp(ext->dir, zipDir) == 0,
+            "dir is the zip's directory, got '%s'", ext->dir ? ext->dir : "(null)");
+        SDLTest_AssertCheck(ext->name != NULL && SDL_strcmp(ext->name, "test_nested") == 0,
+            "name is the zip's base name, got '%s'", ext->name ? ext->name : "(null)");
+        SDLTest_AssertCheck(ext->ext != NULL && SDL_strcmp(ext->ext, "txt") == 0,
+            "ext is the inner file's, got '%s'", ext->ext ? ext->ext : "(null)");
     }
 
     SDL_Libretro_PhysFS_Quit(lr);
@@ -3774,10 +3837,10 @@ static int SDLCALL test_PathHelpers(void *arg) {
 
     // Content identity uses the same split.
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL, NULL);
+    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL, NULL, NULL);
     SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && SDL_strcmp(lr->core.contentDir, "C:/roms") == 0 && SDL_strcmp(lr->core.contentExt, "gb") == 0,
         "Mixed separators identity, got '%s' in '%s' (%s)", lr->core.contentName, lr->core.contentDir, lr->core.contentExt);
-    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL, NULL);
+    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL, NULL, NULL);
     SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && lr->core.contentExt[0] == '\0',
         "Extensionless content under a dotted directory, got '%s' (%s)", lr->core.contentName, lr->core.contentExt);
     SDL_memset(&lr->core, 0, sizeof(lr->core));
