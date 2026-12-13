@@ -802,6 +802,7 @@ typedef struct SDL_LibretroCoreData {
 
     // Input
     float inputMouseX, inputMouseY; /**< Absolute mouse position in window coordinates, for the pointer and lightgun. */
+    SDL_MouseButtonFlags inputMouseButtons; /**< Mouse buttons held this frame, snapshotted in SDL_Libretro_InputPoll(). */
     float inputMotionAccumX, inputMotionAccumY; /**< Relative mouse motion accumulated between frames via SDL_Libretro_HandleEvent(). */
     float inputMotionX, inputMotionY; /**< Relative mouse motion for the current frame, snapshotted in SDL_Libretro_InputPoll(). */
     float inputWheelAccumX, inputWheelAccumY; /**< Wheel delta accumulated between frames via SDL_Libretro_HandleEvent(). */

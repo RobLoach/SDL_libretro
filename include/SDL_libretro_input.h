@@ -338,8 +338,8 @@ static void SDL_Libretro_InputPoll(void) {
     SDL_Libretro* lr = SDL_Libretro_active;
     if (!lr) return;
 
-    // Mouse Position
-    SDL_GetMouseState(&lr->core.inputMouseX, &lr->core.inputMouseY);
+    // Mouse Position and Buttons, snapshotted once so every query this frame agrees.
+    lr->core.inputMouseButtons = SDL_GetMouseState(&lr->core.inputMouseX, &lr->core.inputMouseY);
 
     // Relative Mouse Motion Accumulator; whole pixels are reported this frame
     // and the sub-pixel remainder carries over so slow motion isn't lost.
@@ -351,6 +351,20 @@ static void SDL_Libretro_InputPoll(void) {
     // Mouse Wheel Accumulator
     lr->core.inputWheelX = lr->core.inputWheelAccumX;
     lr->core.inputWheelY = lr->core.inputWheelAccumY;
+    lr->core.inputWheelAccumX = 0.0f;
+    lr->core.inputWheelAccumY = 0.0f;
+}
+
+/**
+ * @internal
+ * Drop the mouse motion and wheel deltas that haven't been polled yet.
+ *
+ * Events keep accumulating while the core isn't running (paused, in a menu, or
+ * between games), and would otherwise all land on the first frame it polls.
+ */
+static void SDL_Libretro_ResetMouseAccumulators(SDL_Libretro* lr) {
+    lr->core.inputMotionAccumX = 0.0f;
+    lr->core.inputMotionAccumY = 0.0f;
     lr->core.inputWheelAccumX = 0.0f;
     lr->core.inputWheelAccumY = 0.0f;
 }
@@ -489,6 +503,8 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
                 SDL_Gamepad* gp = lr->gamepads[port];
                 if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT ||
                     index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+                    // Only the X and Y axes exist on a stick.
+                    if (id != RETRO_DEVICE_ID_ANALOG_X && id != RETRO_DEVICE_ID_ANALOG_Y) return 0;
                     SDL_GamepadAxis axis = SDL_GAMEPAD_AXIS_INVALID;
                     if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
                         axis = (id == RETRO_DEVICE_ID_ANALOG_X) ? SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_LEFTY;
@@ -528,26 +544,16 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
                     return (int16_t)SDL_clamp(lr->core.inputMotionX, -32768.0f, 32767.0f);
                 case RETRO_DEVICE_ID_MOUSE_Y:
                     return (int16_t)SDL_clamp(lr->core.inputMotionY, -32768.0f, 32767.0f);
-                case RETRO_DEVICE_ID_MOUSE_LEFT: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_LMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_RIGHT: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_RMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_MIDDLE: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_MMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_BUTTON_4: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X1MASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_BUTTON_5: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X2MASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_MOUSE_LEFT:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_LMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_RIGHT:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_RMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_MIDDLE:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_MMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_BUTTON_4:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X1MASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_BUTTON_5:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X2MASK) ? 1 : 0;
                 case RETRO_DEVICE_ID_MOUSE_WHEELUP:
                     return lr->core.inputWheelY > 0.0f ? 1 : 0;
                 case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
@@ -575,10 +581,11 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
                     return y;
                 }
                 case RETRO_DEVICE_ID_POINTER_PRESSED:
-                case RETRO_DEVICE_ID_POINTER_COUNT: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_LMASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_POINTER_COUNT:
+                    // A press only counts inside the game screen, so clicking
+                    // the letterbox bars isn't a touch at the clamped edge.
+                    if (!(lr->core.inputMouseButtons & SDL_BUTTON_LMASK)) return 0;
+                    return SDL_Libretro_PointerCoords(lr, NULL, NULL) ? 1 : 0;
                 case RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN:
                     return SDL_Libretro_PointerCoords(lr, NULL, NULL) ? 0 : 1;
             }
@@ -588,48 +595,43 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
         case RETRO_DEVICE_LIGHTGUN: {
             if (port != lr->mousePort) return 0;
             switch (id) {
-                // Aim maps through the render rect + rotation, like the pointer.
-                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X:
-                case RETRO_DEVICE_ID_LIGHTGUN_X: {
+                // Aim maps through the render rect + rotation, like the pointer,
+                // except that out-of-bounds is reported as -0x8000.
+                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: {
                     int16_t x = 0;
-                    SDL_Libretro_PointerCoords(lr, &x, NULL);
-                    return x;
+                    return SDL_Libretro_PointerCoords(lr, &x, NULL) ? x : -0x8000;
                 }
-                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y:
-                case RETRO_DEVICE_ID_LIGHTGUN_Y: {
+                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: {
                     int16_t y = 0;
-                    SDL_Libretro_PointerCoords(lr, NULL, &y);
-                    return y;
+                    return SDL_Libretro_PointerCoords(lr, NULL, &y) ? y : -0x8000;
                 }
+
+                // The deprecated ids are relative, like the mouse.
+                case RETRO_DEVICE_ID_LIGHTGUN_X:
+                    return (int16_t)SDL_clamp(lr->core.inputMotionX, -32768.0f, 32767.0f);
+                case RETRO_DEVICE_ID_LIGHTGUN_Y:
+                    return (int16_t)SDL_clamp(lr->core.inputMotionY, -32768.0f, 32767.0f);
                 case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN:
                     return SDL_Libretro_PointerCoords(lr, NULL, NULL) ? 0 : 1;
 
                 // Buttons: mouse buttons drive trigger/reload/aux; keyboard maps
                 // start/select and the d-pad.
-                case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_LMASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_LMASK) ? 1 : 0;
                 case RETRO_DEVICE_ID_LIGHTGUN_RELOAD: {
                     // Reload is conventionally an offscreen trigger pull, and is
                     // also exposed on the right mouse button.
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
+                    SDL_MouseButtonFlags state = lr->core.inputMouseButtons;
                     if (state & SDL_BUTTON_RMASK) return 1;
                     if ((state & SDL_BUTTON_LMASK) && !SDL_Libretro_PointerCoords(lr, NULL, NULL)) return 1;
                     return 0;
                 }
-                case RETRO_DEVICE_ID_LIGHTGUN_AUX_A: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_MMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_LIGHTGUN_AUX_B: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X1MASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_LIGHTGUN_AUX_C: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X2MASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_LIGHTGUN_AUX_A:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_MMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_LIGHTGUN_AUX_B:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X1MASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_LIGHTGUN_AUX_C:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X2MASK) ? 1 : 0;
                 case RETRO_DEVICE_ID_LIGHTGUN_START:
                     return SDL_Libretro_IsKeyDown(SDL_SCANCODE_RETURN) ? 1 : 0;
                 case RETRO_DEVICE_ID_LIGHTGUN_SELECT:
@@ -652,10 +654,66 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
 }
 
 /**
+ * @internal
+ * Open a gamepad and give it the first free port.
+ *
+ * Does nothing when the gamepad already has a port, so a repeated
+ * SDL_EVENT_GAMEPAD_ADDED doesn't take a second one.
+ */
+static void SDL_Libretro_AddGamepad(SDL_Libretro* lr, SDL_JoystickID jid) {
+    for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
+        if (lr->gamepads[i] && SDL_GetGamepadID(lr->gamepads[i]) == jid) return;
+    }
+
+    SDL_Gamepad* gp = SDL_OpenGamepad(jid);
+    if (!gp) return;
+
+    unsigned i = 0;
+    for (; i < SDL_LIBRETRO_MAX_USERS; i++) {
+        if (!lr->gamepads[i]) {
+            lr->gamepads[i] = gp;
+            const char* name = SDL_GetGamepadName(gp);
+            if (i + 1 > lr->gamepadCount) lr->gamepadCount = i + 1;
+            SDL_Log("[SDL_Libretro] Gamepad added: #%u %s", i + 1, name ? name : "");
+            break;
+        }
+    }
+
+    // Every port is taken, so don't keep the gamepad open.
+    if (i == SDL_LIBRETRO_MAX_USERS) {
+        const char* name = SDL_GetGamepadName(gp);
+        SDL_Log("[SDL_Libretro] Gamepad ignored, no free port: %s", name ? name : "");
+        SDL_CloseGamepad(gp);
+    }
+}
+
+/**
+ * @internal
+ * Open the gamepads that are already connected.
+ *
+ * Their SDL_EVENT_GAMEPAD_ADDED may be gone by the time the context exists, or
+ * never be forwarded to SDL_Libretro_HandleEvent(). Does nothing when the
+ * gamepad subsystem isn't initialized.
+ */
+static void SDL_Libretro_ScanGamepads(SDL_Libretro* lr) {
+    if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return;
+
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    if (!ids) return;
+    for (int i = 0; i < count; i++) {
+        SDL_Libretro_AddGamepad(lr, ids[i]);
+    }
+    SDL_free(ids);
+}
+
+/**
  * Call this function within the SDL_PollEvent() loop to ensure libretro knows of important events.
  *
  * Tracks the mouse, opens and closes gamepads as they're connected, and
- * forwards keyboard events to cores that listen for them.
+ * forwards keyboard events to cores that listen for them. Gamepads that were
+ * already connected when the context was created are opened by
+ * SDL_Libretro_Create(), as long as SDL_INIT_GAMEPAD was initialized first.
  *
  * @param lr the libretro context.
  * @param event the event to handle.
@@ -667,8 +725,10 @@ void SDL_Libretro_HandleEvent(SDL_Libretro* lr, const SDL_Event* event) {
         case SDL_EVENT_MOUSE_WHEEL: {
             // Accumulate wheel deltas; SDL_Libretro_InputPoll() snapshots and
             // clears them so each is reported for one frame.
-            lr->core.inputWheelAccumX += event->wheel.x;
-            lr->core.inputWheelAccumY += event->wheel.y;
+            // A flipped wheel ("natural" scrolling) reports both axes inverted.
+            float flip = (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -1.0f : 1.0f;
+            lr->core.inputWheelAccumX += event->wheel.x * flip;
+            lr->core.inputWheelAccumY += event->wheel.y * flip;
             break;
         }
         case SDL_EVENT_MOUSE_MOTION: {
@@ -679,27 +739,7 @@ void SDL_Libretro_HandleEvent(SDL_Libretro* lr, const SDL_Event* event) {
             break;
         }
         case SDL_EVENT_GAMEPAD_ADDED: {
-            SDL_JoystickID jid = event->gdevice.which;
-            SDL_Gamepad* gp = SDL_OpenGamepad(jid);
-            if (gp) {
-                unsigned i = 0;
-                for (; i < SDL_LIBRETRO_MAX_USERS; i++) {
-                    if (!lr->gamepads[i]) {
-                        lr->gamepads[i] = gp;
-                        const char* name = SDL_GetGamepadName(gp);
-                        if (i + 1 > lr->gamepadCount) lr->gamepadCount = i + 1;
-                        SDL_Log("[SDL_Libretro] Gamepad added: #%u %s", i + 1, name ? name : "");
-                        break;
-                    }
-                }
-
-                // Every port is taken, so don't keep the gamepad open.
-                if (i == SDL_LIBRETRO_MAX_USERS) {
-                    const char* name = SDL_GetGamepadName(gp);
-                    SDL_Log("[SDL_Libretro] Gamepad ignored, no free port: %s", name ? name : "");
-                    SDL_CloseGamepad(gp);
-                }
-            }
+            SDL_Libretro_AddGamepad(lr, event->gdevice.which);
             break;
         }
         case SDL_EVENT_GAMEPAD_REMOVED: {
