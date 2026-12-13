@@ -307,7 +307,7 @@ bool SDL_Libretro_GetInputDescriptor(const SDL_Libretro* lr, unsigned index, uns
 #define SDL_EVENT_LIBRETRO_SHUTDOWN (SDL_EVENT_LIBRETRO | 0xF06) /**< The core requested shutdown. @see SDL_Libretro_ShouldQuit() */
 #define SDL_EVENT_LIBRETRO_GEOMETRY_CHANGED (SDL_EVENT_LIBRETRO | 0xF07) /**< The video size, aspect ratio, or timing changed mid-game. @see SDL_Libretro_GetSize() */
 #define SDL_EVENT_LIBRETRO_OPTIONS_CHANGED (SDL_EVENT_LIBRETRO | 0xF08) /**< The core options, their values, or their visibility changed; bursts coalesce into one queued event. @see SDL_Libretro_GetOptionCount() */
-#define SDL_EVENT_LIBRETRO_MESSAGE (SDL_EVENT_LIBRETRO | 0xF09) /**< A new on-screen message was queued; data2 is the message text, valid while the message is queued; the event is withdrawn if the message expires or clears before it is polled. @see SDL_Libretro_GetMessage() */
+#define SDL_EVENT_LIBRETRO_MESSAGE (SDL_EVENT_LIBRETRO | 0xF09) /**< A new on-screen message was queued; data2 is the message text, valid while the message is queued; the event is withdrawn if the message clears, or is found expired by SDL_Libretro_Update(), SDL_Libretro_GetMessageCount() or a later message, before it is polled. @see SDL_Libretro_GetMessage() */
 
 // Save States
 
@@ -802,6 +802,7 @@ typedef struct SDL_LibretroCoreData {
 
     // Input
     float inputMouseX, inputMouseY; /**< Absolute mouse position in window coordinates, for the pointer and lightgun. */
+    SDL_MouseButtonFlags inputMouseButtons; /**< Mouse buttons held this frame, snapshotted in SDL_Libretro_InputPoll(). */
     float inputMotionAccumX, inputMotionAccumY; /**< Relative mouse motion accumulated between frames via SDL_Libretro_HandleEvent(). */
     float inputMotionX, inputMotionY; /**< Relative mouse motion for the current frame, snapshotted in SDL_Libretro_InputPoll(). */
     float inputWheelAccumX, inputWheelAccumY; /**< Wheel delta accumulated between frames via SDL_Libretro_HandleEvent(). */
@@ -816,7 +817,7 @@ typedef struct SDL_LibretroCoreData {
 
     // Fast-forward override
     struct retro_fastforwarding_override fastforwardOverride;
-    bool fastforwardOverrideActive;
+    bool fastforwardOverrideActive; /**< The core is forcing fast-forward. fastforwardOverride.inhibit_toggle applies whether or not this is set. */
     float fastforwardOverrideSavedSpeed; /**< The speed in effect when the core's fast-forward override became active, restored when it ends. */
 
     // Core Options
@@ -890,6 +891,8 @@ typedef struct SDL_LibretroCoreData {
     struct retro_perf_counter* perfCounters[64];
     unsigned perfCounterCount;
     retro_perf_tick_t gameTimeNSEC;
+
+    Uint32 unhandledEnvWarned[0x400 / 32]; /**< One bit per environment command number already warned about as unhandled. */
 } SDL_LibretroCoreData;
 
 /**
@@ -1017,6 +1020,7 @@ static void SDL_Libretro_InputPoll(void);
 static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned index, unsigned id);
 static bool SDL_Libretro_RewindStep(SDL_Libretro* lr);
 static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durationSec, unsigned priority, enum retro_message_type type, int8_t progress);
+static void SDL_Libretro_OsdExpire(SDL_Libretro* lr);
 static void SDL_Libretro_FreeMessages(SDL_Libretro* lr);
 static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data);
 static void SDL_Libretro_PushEvent(SDL_Libretro* lr, Uint32 type, void* data);
@@ -1074,6 +1078,7 @@ static const struct retro_subsystem_info* SDL_Libretro_GetSubsystemByName(const 
 
 static bool SDL_Libretro_GetPrefDirectory(char* dst, size_t dstSize);
 static void SDL_Libretro_FreeDiskImages(SDL_Libretro* lr);
+static const char* SDL_Libretro_GetBaseName(const char* path);
 static const char* SDL_Libretro_GetExtension(const char* path);
 static bool SDL_Libretro_ContentNeedsFullpath(const SDL_Libretro* lr, const char* ext);
 static bool SDL_Libretro_SpillToTempFile(SDL_Libretro* lr, SDL_IOStream* src, const char* path, bool closeio, char* tempPath, size_t tempPathSize);

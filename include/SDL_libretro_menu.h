@@ -581,21 +581,6 @@ void SDL_Libretro_MenuLoadGame(SDL_LibretroMenu* menu, const char* path) {
 
 /**
  * @internal
- * Switch the visible menu level, safe to call between frames where
- * nk_console_set_active_parent() would assert.
- */
-static void SDL_Libretro_MenuSetActiveParent(SDL_LibretroMenu* menu, nk_console* parent) {
-    if (menu->ctx->current != NULL) {
-        nk_console_set_active_parent(parent);
-        return;
-    }
-    // SDL_Libretro_UpdateMenu() resets the scroll for the new page.
-    nk_console_top_data* data = (nk_console_top_data*)menu->console->data;
-    data->active_parent = parent;
-}
-
-/**
- * @internal
  */
 static void SDL_Libretro_MenuSaveStateClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
@@ -615,7 +600,7 @@ static void SDL_Libretro_MenuSaveStateClicked(SDL_LibretroMenu* menu, void* user
 static void SDL_Libretro_MenuLoadStateClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
     char savePath[SDL_LIBRETRO_MAX_PATH];
-    if (SDL_Libretro_GetSavePath(menu->lr, ".state", savePath, sizeof(savePath)) > 0 &&
+    if (SDL_Libretro_GetSaveLoadPath(menu->lr, ".state", savePath, sizeof(savePath)) > 0 &&
         SDL_Libretro_LoadState(menu->lr, savePath)) {
         SDL_Libretro_SetMenuOpen(menu, false);
     }
@@ -851,7 +836,7 @@ static void SDL_Libretro_MenuCoreChoiceClicked(SDL_LibretroMenu* menu, void* use
     }
     if (SDL_Libretro_MenuLoadGameNow(menu, menu->pendingGamePath)) {
         // Leave the picker so the next open starts at the top level.
-        SDL_Libretro_MenuSetActiveParent(menu, menu->console);
+        nk_console_set_active_parent(menu->console);
         menu->pendingGamePath[0] = '\0';
     }
 }
@@ -878,7 +863,7 @@ static void SDL_Libretro_MenuBuildCorePicker(SDL_LibretroMenu* menu) {
     // Backing out cancels and returns to the top level.
     SDL_Libretro_MenuAddBackButton(menu->corePickerButton);
 
-    SDL_Libretro_MenuSetActiveParent(menu, menu->corePickerButton);
+    nk_console_set_active_parent(menu->corePickerButton);
 }
 
 /**
@@ -1649,7 +1634,7 @@ static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuH
             }
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_LOAD_STATE:
-            if (SDL_Libretro_GetSavePath(lr, ".state", savePath, sizeof(savePath)) > 0) {
+            if (SDL_Libretro_GetSaveLoadPath(lr, ".state", savePath, sizeof(savePath)) > 0) {
                 SDL_Libretro_LoadState(lr, savePath);
             }
             break;

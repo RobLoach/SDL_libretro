@@ -40,8 +40,12 @@ static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durat
     if (durationSec > (double)SDL_MAX_UINT32) durationSec = (double)SDL_MAX_UINT32;
     Uint64 endMs = SDL_GetTicks() + (Uint64)(durationSec * 1000.0);
 
+    // Drop expired messages first: one that is set again is then new, and the
+    // queue stays in the order the messages were added.
+    SDL_Libretro_OsdExpire(lr);
+
     for (int i = 0; i < lr->osdQueueCount; i++) {
-        if (lr->osdQueue[i].msg && SDL_strcmp(lr->osdQueue[i].msg, msg) == 0) {
+        if (SDL_strcmp(lr->osdQueue[i].msg, msg) == 0) {
             lr->osdQueue[i].endTimeMs = endMs;
             lr->osdQueue[i].priority = priority;
             lr->osdQueue[i].type = type;
@@ -54,29 +58,17 @@ static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durat
     char* dup = SDL_strdup(msg);
     if (!dup) return;
 
-    Uint64 now = SDL_GetTicks();
-    int slot = -1;
-    for (int i = 0; i < lr->osdQueueCount; i++) {
-        if (now > lr->osdQueue[i].endTimeMs) {
-            SDL_Libretro_OsdFree(&lr->osdQueue[i]);
-            slot = i;
-            break;
+    if (lr->osdQueueCount >= lr->osdQueueCapacity) {
+        int newCap = lr->osdQueueCapacity ? lr->osdQueueCapacity * 2 : SDL_LIBRETRO_OSD_INITIAL_CAPACITY;
+        SDL_LibretroOsdEntry* newQueue = (SDL_LibretroOsdEntry*)SDL_realloc(lr->osdQueue, (size_t)newCap * sizeof(SDL_LibretroOsdEntry));
+        if (!newQueue) {
+            SDL_free(dup);
+            return;
         }
+        lr->osdQueue = newQueue;
+        lr->osdQueueCapacity = newCap;
     }
-
-    if (slot < 0) {
-        if (lr->osdQueueCount >= lr->osdQueueCapacity) {
-            int newCap = lr->osdQueueCapacity ? lr->osdQueueCapacity * 2 : SDL_LIBRETRO_OSD_INITIAL_CAPACITY;
-            SDL_LibretroOsdEntry* newQueue = (SDL_LibretroOsdEntry*)SDL_realloc(lr->osdQueue, (size_t)newCap * sizeof(SDL_LibretroOsdEntry));
-            if (!newQueue) {
-                SDL_free(dup);
-                return;
-            }
-            lr->osdQueue = newQueue;
-            lr->osdQueueCapacity = newCap;
-        }
-        slot = lr->osdQueueCount++;
-    }
+    int slot = lr->osdQueueCount++;
     lr->osdQueue[slot].msg = dup;
     lr->osdQueue[slot].endTimeMs = endMs;
     lr->osdQueue[slot].priority = priority;
@@ -89,7 +81,8 @@ static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durat
 
 /**
  * @internal
- * Expires old on-screen-display messages from the OSD queue.
+ * Expires old on-screen-display messages from the OSD queue, withdrawing their
+ * pending SDL_EVENT_LIBRETRO_MESSAGE events.
  */
 static void SDL_Libretro_OsdExpire(SDL_Libretro* lr) {
     Uint64 now = SDL_GetTicks();
@@ -110,7 +103,8 @@ static void SDL_Libretro_OsdExpire(SDL_Libretro* lr) {
 
 /**
  * @internal
- * Gets the message index of the highest priority message.
+ * Gets the message index of the highest priority message. Among equal
+ * priorities the newest wins; the queue is in the order messages were added.
  *
  * @returns the message index, or -1 if none.
  */
@@ -121,7 +115,7 @@ static int SDL_Libretro_OsdFindTop(const SDL_Libretro* lr) {
 
     for (int i = 0; i < lr->osdQueueCount; i++) {
         if (now > lr->osdQueue[i].endTimeMs) continue;
-        if (best == -1 || lr->osdQueue[i].priority > bestPri) {
+        if (lr->osdQueue[i].priority >= bestPri) {
             bestPri = lr->osdQueue[i].priority;
             best = i;
         }
@@ -166,7 +160,8 @@ void SDL_Libretro_SetMessage(SDL_Libretro* lr, const char* msg, double duration)
 /**
  * Gets the most relevant libretro message to display from the queue.
  *
- * This is the highest priority message that has not yet expired. The string is
+ * This is the highest priority message that has not yet expired, and the newest
+ * of those when priorities are equal. The string is
  * owned by the context and stays valid until the message expires or is replaced.
  *
  * @param lr the libretro context.

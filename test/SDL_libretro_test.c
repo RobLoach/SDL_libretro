@@ -561,6 +561,34 @@ static int SDLCALL test_FastforwardOverrideSpeed(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 0.5f, "Override false restores speed 0.5, got %f", SDL_Libretro_GetSpeed(lr));
     SDLTest_AssertCheck(!SDL_Libretro_IsFastforwardOverrideActive(lr), "Override inactive after false");
 
+    // inhibit_toggle without fastforward disables fast-forward: one already
+    // running stops, and the user can't start another, but can still slow
+    // down or pause.
+    struct retro_fastforwarding_override inhibit = { 0.0f, false, false, true };
+    SDL_Libretro_SetSpeed(lr, 4.0f);
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &inhibit);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 1.0f, "Inhibit stops the user's fast-forward, got %f", SDL_Libretro_GetSpeed(lr));
+    SDLTest_AssertCheck(!SDL_Libretro_IsFastforwardOverrideActive(lr), "Inhibit alone doesn't force fast-forward");
+    SDL_Libretro_SetSpeed(lr, 2.0f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 1.0f, "Inhibit blocks a user fast-forward, got %f", SDL_Libretro_GetSpeed(lr));
+    SDL_Libretro_SetSpeed(lr, 0.5f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 0.5f, "Inhibit still allows slow motion, got %f", SDL_Libretro_GetSpeed(lr));
+
+    // With inhibit_toggle and fastforward, the core's speed can't be changed.
+    struct retro_fastforwarding_override forced = { 3.0f, true, false, true };
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &forced);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 3.0f, "Inhibited override ignores SetSpeed, got %f", SDL_Libretro_GetSpeed(lr));
+
+    // Ending the forced fast-forward while still inhibiting never restores a fast-forward.
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &inhibit);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 0.5f, "Inhibit restores the slow-motion speed, got %f", SDL_Libretro_GetSpeed(lr));
+
+    // Clearing inhibit_toggle hands control back to the user.
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &off);
+    SDL_Libretro_SetSpeed(lr, 2.0f);
+    SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 2.0f, "The user fast-forwards again once inhibit clears, got %f", SDL_Libretro_GetSpeed(lr));
+
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 #endif
@@ -677,6 +705,26 @@ static int SDLCALL test_Input(void *arg) {
     SDLTest_AssertCheck(!test_keyDown, "Key up reports released");
     lr->core.keyboard_event = NULL;
 
+    // The polled state and the keyboard callback name each key the same way.
+    static const struct { unsigned key; SDL_Scancode sc; } keys[] = {
+        { RETROK_a, SDL_SCANCODE_A },
+        { RETROK_3, SDL_SCANCODE_3 },
+        { RETROK_QUOTE, SDL_SCANCODE_APOSTROPHE },
+        { RETROK_KP_ENTER, SDL_SCANCODE_KP_ENTER },
+        { RETROK_PAUSE, SDL_SCANCODE_PAUSE },
+        { RETROK_PRINT, SDL_SCANCODE_PRINTSCREEN },
+        { RETROK_OEM_102, SDL_SCANCODE_NONUSBACKSLASH },
+        { RETROK_LSUPER, SDL_SCANCODE_LGUI },
+        { RETROK_MENU, SDL_SCANCODE_APPLICATION },
+    };
+    for (size_t i = 0; i < SDL_arraysize(keys); i++) {
+        SDLTest_AssertCheck(SDL_Libretro_RetroKeyToScancode(keys[i].key) == keys[i].sc, "RETROK %u polls scancode %d", keys[i].key, (int)keys[i].sc);
+        SDLTest_AssertCheck(SDL_Libretro_ScancodeToRetroKey(keys[i].sc) == keys[i].key, "Scancode %d reports RETROK %u", (int)keys[i].sc, keys[i].key);
+    }
+    // Shifted symbols share a key with their base symbol, so they never read as pressed.
+    SDLTest_AssertCheck(SDL_Libretro_RetroKeyToScancode(RETROK_HASH) == SDL_SCANCODE_UNKNOWN, "RETROK_HASH has no key");
+    SDLTest_AssertCheck(SDL_Libretro_RetroKeyToScancode(RETROK_PLUS) == SDL_SCANCODE_UNKNOWN, "RETROK_PLUS has no key");
+
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 }
@@ -685,8 +733,10 @@ static int SDLCALL test_Input(void *arg) {
    virtual joysticks, verifying gamepadCount tracks the highest occupied
    slot + 1 through additions and removals. */
 static int SDLCALL test_GamepadEvents(void *arg) {
-    SDL_Init(SDL_INIT_GAMEPAD);
+    // Created before the gamepad subsystem is up, so nothing is scanned and the
+    // count doesn't depend on what is plugged into the machine.
     SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Init(SDL_INIT_GAMEPAD);
 
     SDLTest_AssertCheck(lr->gamepadCount == 0, "gamepadCount 0 on fresh context");
 
@@ -711,6 +761,23 @@ static int SDLCALL test_GamepadEvents(void *arg) {
     SDL_Libretro_HandleEvent(lr, &ev);
     SDLTest_AssertCheck(lr->gamepads[1] != NULL, "Slot 1 filled after second add");
     SDLTest_AssertCheck(lr->gamepadCount == 2, "gamepadCount 2 after second add, got %u", lr->gamepadCount);
+
+    // A repeated add for an open gamepad doesn't take a second port.
+    SDL_Libretro_HandleEvent(lr, &ev);
+    SDLTest_AssertCheck(lr->gamepads[2] == NULL && lr->gamepadCount == 2,
+        "Repeated add is ignored, got %u", lr->gamepadCount);
+
+    // A context created while gamepads are connected opens them without events.
+    SDL_Libretro* scanned = SDL_Libretro_Create();
+    bool found1 = false, found2 = false;
+    for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
+        if (!scanned->gamepads[i]) continue;
+        if (SDL_GetGamepadID(scanned->gamepads[i]) == jid1) found1 = true;
+        if (SDL_GetGamepadID(scanned->gamepads[i]) == jid2) found2 = true;
+    }
+    SDLTest_AssertCheck(found1 && found2, "Create opens the connected gamepads");
+    SDLTest_AssertCheck(scanned->gamepadCount >= 2, "Create counts the connected gamepads, got %u", scanned->gamepadCount);
+    SDL_Libretro_Destroy(scanned);
 
     // Removing slot 0 leaves slot 1 occupied, so the count stays 2.
     SDL_zero(ev);
@@ -884,6 +951,38 @@ static int SDLCALL test_GetOverscan(void *arg) {
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 #endif
+}
+
+/* Simple queries answer as libretro.h specifies for this frontend. */
+static int SDLCALL test_EnvironmentQueries(void *arg) {
+    (void)arg;
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro* prevActive = SDL_Libretro_active;
+    SDL_Libretro_active = lr;
+
+    // Software rendering only: the preference is set, and false tells the
+    // core no hardware rendering API can be used.
+    unsigned preferred = RETRO_HW_CONTEXT_OPENGL;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred) == false,
+        "GET_PREFERRED_HW_RENDER reports no hardware rendering");
+    SDLTest_AssertCheck(preferred == RETRO_HW_CONTEXT_NONE, "The preferred context is NONE, got %u", preferred);
+
+    // The power state is never UNKNOWN: the call fails instead and leaves
+    // the struct alone.
+    struct retro_device_power power = { RETRO_POWERSTATE_UNKNOWN, 1234, 77 };
+    if (SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_DEVICE_POWER, &power)) {
+        SDLTest_AssertCheck(power.state != RETRO_POWERSTATE_UNKNOWN, "A reported power state is known");
+        SDLTest_AssertCheck(power.state == RETRO_POWERSTATE_DISCHARGING || power.seconds == RETRO_POWERSTATE_NO_ESTIMATE,
+            "The time left is only estimated while discharging");
+    }
+    else {
+        SDLTest_AssertCheck(power.state == RETRO_POWERSTATE_UNKNOWN && power.seconds == 1234 && power.percent == 77,
+            "An unknown power state leaves the struct untouched");
+    }
+
+    SDL_Libretro_Destroy(lr);
+    SDL_Libretro_active = prevActive;
+    return TEST_COMPLETED;
 }
 
 static void RETRO_CALLCONV test_ProcAddressFunction(void) {}
@@ -1278,6 +1377,16 @@ static int SDLCALL test_PerfInterface(void *arg) {
         perf.perf_start(NULL);
         perf.perf_stop(NULL);
         perf.perf_log();
+
+        // A counter that doesn't fit in the registry is still marked
+        // registered, so the core doesn't register it again on every call.
+        static struct retro_perf_counter extra[SDL_arraysize(lr->core.perfCounters) + 1];
+        SDL_memset(extra, 0, sizeof(extra));
+        for (size_t i = 0; i < SDL_arraysize(extra); i++) {
+            extra[i].ident = "extra";
+            perf.perf_register(&extra[i]);
+        }
+        SDLTest_AssertCheck(extra[SDL_arraysize(extra) - 1].registered, "A dropped counter is marked registered");
     }
 
     SDL_Libretro_Destroy(lr);
@@ -1338,6 +1447,11 @@ static bool g_rewindStubReady = true;
 static size_t rewind_stub_size(void) {
     // Like RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE cores, no size until ready.
     return g_rewindStubReady ? sizeof(g_rewindState) : 0;
+}
+
+static size_t rewind_stub_grown_size(void) {
+    // Like RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE cores, a size that changed.
+    return sizeof(g_rewindState) + 8;
 }
 
 static bool rewind_stub_serialize(void* data, size_t size) {
@@ -1437,6 +1551,24 @@ static int SDLCALL test_RewindBuffer(void *arg) {
     SDLTest_AssertCheck(lr->core.speed == -1.0f, "Negative speed accepted with a rewind buffer");
     SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
     SDLTest_AssertCheck(lr->core.speed == 1.0f, "Disabling rewind mid-rewind resumes normal speed");
+
+    // A serialize size change whose reallocation fails turns rewind off,
+    // rather than retrying the allocation on every capture.
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true, "Enable rewind before a size change");
+    lr->core.symbols.retro_serialize_size = rewind_stub_grown_size;
+    test_FailNthAllocation(1);
+    SDL_Libretro_RewindCapture(lr);
+    test_RestoreAllocations();
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindEnabled(lr) == false && lr->rewindReference == NULL, "A failed resize disables rewind");
+    lr->core.symbols.retro_serialize_size = rewind_stub_size;
+
+    // A size change that can be allocated resizes the buffer and keeps recording.
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true, "Rewind enables again after a failed resize");
+    lr->core.symbols.retro_serialize_size = rewind_stub_grown_size;
+    SDL_Libretro_RewindCapture(lr);
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindEnabled(lr) == true && lr->rewindSlotSize == sizeof(g_rewindState) + 8, "A resize that succeeds keeps rewind enabled");
+    lr->core.symbols.retro_serialize_size = rewind_stub_size;
+    SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
 
     // A core with no state size yet keeps rewind enabled, and gets its buffer
     // on the first capture once it reports one.
@@ -2700,6 +2832,15 @@ static int SDLCALL test_PhysFSLoadGameZipFullpath(void *arg) {
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "vfs") == 0,
         "Content extension is the file inside the zip, got '%s'", SDL_Libretro_GetContentExtension(lr));
 
+    // The zip holds "game.vfs", a name other archives share: the content, and
+    // so its save files, are named after the archive instead.
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "test_fullpath") == 0,
+        "Game name is the archive's, got '%s'", SDL_Libretro_GetGameName(lr));
+    char srmPath[1024];
+    SDL_Libretro_GetSavePath(lr, ".srm", srmPath, sizeof(srmPath));
+    SDLTest_AssertCheck(SDL_strstr(srmPath, "test_fullpath.srm") != NULL && SDL_strstr(srmPath, "game.srm") == NULL,
+        "Save path is keyed on the archive, got '%s'", srmPath);
+
     const unsigned char* probe = (const unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SYSTEM_RAM, NULL);
     SDLTest_AssertCheck(probe != NULL, "GET_GAME_INFO_EXT probe available");
     if (probe) {
@@ -2855,6 +2996,8 @@ static int SDLCALL test_PhysFSLoadGameIO(void *arg) {
         "Content extension is the file inside the zip, got '%s'", SDL_Libretro_GetContentExtension(lr));
     SDLTest_AssertCheck(SDL_PhysFS_Exists(lr->core.contentPath) == true,
         "Content still readable from the mount after the stream is gone");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "fullpath") == 0,
+        "Game name is the archive stream's, got '%s'", SDL_Libretro_GetGameName(lr));
     SDL_Libretro_UnloadGame(lr);
     SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "Unloading the game unmounts the archive");
 
@@ -2925,6 +3068,8 @@ static int SDLCALL test_PhysFSPickPriority(void *arg) {
         "PhysFS_LoadGame succeeds with the disc zip");
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "cue") == 0,
         "Cue sheet picked over the plain candidate, got '%s'", SDL_Libretro_GetContentExtension(lr));
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "test_disc") == 0,
+        "Game name is the archive's, not the cue sheet's, got '%s'", SDL_Libretro_GetGameName(lr));
     sram = (const char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &sramSize);
     SDLTest_AssertCheck(sram != NULL && sramSize >= 14, "SAVE_RAM available");
     if (sram && sramSize >= 14) {
@@ -3068,8 +3213,10 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempDir, uniqueDir) == 0,
         "Extraction avoided the pre-existing directory: %s", lr->core.contentTempDir);
     SDLTest_AssertCheck(SDL_GetPathInfo(extractedPath, NULL) == true, "Content was extracted to a real file, not served virtually");
-    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "game") == 0,
-        "Game name is the content's, got '%s'", SDL_Libretro_GetGameName(lr));
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "test_fullpath") == 0,
+        "Game name is the archive's, got '%s'", SDL_Libretro_GetGameName(lr));
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "vfs") == 0,
+        "Content extension is the file inside the zip, got '%s'", SDL_Libretro_GetContentExtension(lr));
 
     // The core read the spilled file; the bytes match the file that was zipped.
     size_t expectedSize = 0;
@@ -3110,6 +3257,29 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     SDL_strlcpy(siblingsDir, lr->core.contentTempDir, sizeof(siblingsDir));
     SDL_Libretro_UnloadGame(lr);
     SDLTest_AssertCheck(SDL_GetPathInfo(siblingsDir, NULL) == false, "The whole extracted tree is removed on unload");
+#endif
+
+#ifdef TEST_FOPEN_ZIP_PATH
+    // A core that asked for the VFS may still open files itself: when it can't
+    // load the virtual path, the archive is extracted and the load retried.
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDLTest_AssertCheck(lr->core.usedVFS == true, "Core requested the VFS early");
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FOPEN_ZIP_PATH) == true,
+        "PhysFS_LoadGame falls back to extraction when the virtual path fails to load");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "Game ready after the retry");
+    SDLTest_AssertCheck(lr->core.contentTempDir[0] != '\0' && SDL_GetPathInfo(lr->core.contentPath, NULL) == true,
+        "Content was loaded from the extracted file: %s", lr->core.contentPath);
+    SDLTest_AssertCheck(SDL_strcmp(lr->physfsMountSource, TEST_FOPEN_ZIP_PATH) == 0, "The archive stays mounted");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetGameName(lr), "test_fopen") == 0,
+        "Game name is the archive's, got '%s'", SDL_Libretro_GetGameName(lr));
+    sram = (const unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &sramSize);
+    SDLTest_AssertCheck(sram != NULL && sramSize >= 10 && SDL_memcmp(sram, "FOPEN PICK", 10) == 0,
+        "Core read the extracted file with stdio");
+    char fopenDir[1024];
+    SDL_strlcpy(fopenDir, lr->core.contentTempDir, sizeof(fopenDir));
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_GetPathInfo(fopenDir, NULL) == false, "Extracted archive removed on unload");
+    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "Unloading the game unmounts the archive");
 #endif
 
     SDL_Libretro_PhysFS_Quit(lr);
@@ -3248,6 +3418,31 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
     SDL_Libretro_Update(lr);
     SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "Unchanged SRAM isn't saved again");
     test_fakeTicksNS = 0;
+
+#ifdef TEST_FULLPATH_ZIP_PATH
+    // A zip's save used to be named after the file inside it ("game.vfs"). One
+    // left from then still loads, and is saved under the archive's name.
+    char legacyPath[1024], archivePath[1024];
+    SDL_snprintf(legacyPath, sizeof(legacyPath), "%s/game.srm", saveDir);
+    SDL_snprintf(archivePath, sizeof(archivePath), "%s/test_fullpath.srm", saveDir);
+    SDL_RemovePath(archivePath);
+    SDL_SaveFile(legacyPath, "OLD!", 4);
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds");
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "OLD!", 4) == 0, "SRAM saved under the inner file's name is restored");
+    if (sram && size >= 4) SDL_memcpy(sram, "NEW!", 4);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_GetPathInfo(archivePath, NULL), "SRAM is saved under the archive's name");
+
+    // The archive's own save wins once there is one.
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds again");
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "NEW!", 4) == 0, "The archive's save is preferred over the older one");
+    SDL_Libretro_UnloadGame(lr);
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDL_RemovePath(legacyPath);
+    SDL_RemovePath(archivePath);
+#endif
 
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath(srmPath);
@@ -3406,6 +3601,64 @@ static int SDLCALL test_Memory(void *arg) {
 #endif
 }
 
+static int SDLCALL test_PathHelpers(void *arg) {
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    char name[64];
+
+    // The base name follows whichever separator comes last.
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "C:/roms\\game.gb", false) == 4 && SDL_strcmp(name, "game") == 0,
+        "Mixed separators: backslash last, got '%s'", name);
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "C:\\roms/game.gb", true) == 7 && SDL_strcmp(name, "game.gb") == 0,
+        "Mixed separators: slash last, got '%s'", name);
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "game.gb", false) == 4 && SDL_strcmp(name, "game") == 0,
+        "No separator, got '%s'", name);
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "roms/", true) == 0 && name[0] == '\0', "Trailing separator has no file name");
+
+    // The extension is stripped from the source rather than the truncated copy.
+    char tiny[6];
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(tiny, sizeof(tiny), "/roms/a.long name.gb", false) == 5 && SDL_strcmp(tiny, "a.lon") == 0,
+        "Truncated name keeps its stem, got '%s'", tiny);
+
+    // Only the base name is searched for an extension.
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetExtension("/home/u/.local/roms/game"), "") == 0, "No extension under a dotted directory");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetExtension("C:\\roms.old\\game"), "") == 0, "No extension under a dotted backslash directory");
+    SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetExtension("/home/u/.local/roms/game.GB"), "GB") == 0, "Extension of the base name");
+
+    // Content identity uses the same split.
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetContentIdentity(lr, "C:/roms\\game.gb", NULL);
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && SDL_strcmp(lr->core.contentDir, "C:/roms") == 0 && SDL_strcmp(lr->core.contentExt, "gb") == 0,
+        "Mixed separators identity, got '%s' in '%s' (%s)", lr->core.contentName, lr->core.contentDir, lr->core.contentExt);
+    SDL_Libretro_SetContentIdentity(lr, "/home/u/.local/roms/game", NULL);
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentName, "game") == 0 && lr->core.contentExt[0] == '\0',
+        "Extensionless content under a dotted directory, got '%s' (%s)", lr->core.contentName, lr->core.contentExt);
+    SDL_memset(&lr->core, 0, sizeof(lr->core));
+
+    // A core whose name contains a dot is still found by name.
+    const char* dir = "/tmp/sdl_libretro_dotted_cores";
+    test_RemoveCoreDir(dir);
+    SDL_CreateDirectory(dir);
+    char core[SDL_LIBRETRO_MAX_PATH];
+    SDL_snprintf(core, sizeof(core), "%s/dotted%s", dir, SDL_LIBRETRO_CORE_EXTENSION);
+    SDL_CopyFile(TEST_CORE_PATH, core);
+    test_WriteCoreInfo(dir, "dotted", "Dotted 2003 (0.78)", "none", NULL);
+    SDL_Libretro_SetCoreDirectory(lr, dir);
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, "Dotted 2003 (0.78)") == true, "LoadCore by a name containing a dot: %s", SDL_GetError());
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, core) == 0, "Name resolved to the library path, got '%s'", lr->core.corePath);
+    SDL_Libretro_UnloadCore(lr);
+
+    // Anything that is not a library name is still treated as a path.
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, core) == true, "LoadCore by path: %s", SDL_GetError());
+
+    SDL_Libretro_Destroy(lr);
+    test_RemoveCoreDir(dir);
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_SavePath(void *arg) {
 #if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_PATH)
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
@@ -3432,6 +3685,12 @@ static int SDLCALL test_SavePath(void *arg) {
 
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", path, sizeof(path)) > 0, "GetSavePath derives a path with content");
     SDLTest_AssertCheck(SDL_strstr(path, "test_saves") != NULL && SDL_strstr(path, ".srm") != NULL, "Derived path uses save dir and extension: %s", path);
+
+    // A path that does not fit fails rather than naming a different file.
+    char small[12];
+    SDL_ClearError();
+    SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", small, sizeof(small)) == 0 && small[0] == '\0', "GetSavePath fails when truncated");
+    SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "GetSavePath truncation sets an error");
     SDL_RemovePath("test_saves"); // created by SetSaveDirectory above
 
     // LoadGame again should unload the existing game and reload cleanly.
@@ -3626,6 +3885,123 @@ static int SDLCALL test_MousePort(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) == 0, "Port 0 now ignores the lightgun");
 
     SDL_Libretro_Destroy(lr);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
+/* The pointer only presses inside the image, the lightgun reports -0x8000 out
+   of bounds and relative motion on its deprecated ids, the wheel honours a
+   flipped direction, stick ids are validated, and mouse deltas made while the
+   core isn't running are dropped. */
+static int SDLCALL test_PointerLightgun(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    // Created before the gamepad subsystem is up, so port 0 is the virtual
+    // gamepad whatever is plugged into the machine.
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    SDL_Event added;
+    SDL_zero(added);
+    added.type = SDL_EVENT_GAMEPAD_ADDED;
+    added.gdevice.which = SDL_AttachVirtualJoystick(&desc);
+    SDL_Libretro_HandleEvent(lr, &added);
+
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+
+    // The image is letterboxed: 100..300 across, the full 200 down.
+    lr->core.renderDstRect = (SDL_FRect){ 100.0f, 0.0f, 200.0f, 200.0f };
+
+    // Inside the image, with the left button held.
+    lr->core.inputMouseX = 150.0f;
+    lr->core.inputMouseY = 150.0f;
+    lr->core.inputMouseButtons = SDL_BUTTON_LMASK;
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 1, "Pointer pressed inside the image");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 1, "Pointer count 1 inside the image");
+    int16_t gx = SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
+    int16_t gy = SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
+    SDLTest_AssertCheck(SDL_abs(gx - (-16383)) <= 2 && SDL_abs(gy - 16383) <= 2, "Lightgun aims inside the image, got %d,%d", gx, gy);
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) == 1, "Lightgun trigger follows the left button");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) == 0, "No reload while aiming on screen");
+
+    // On the letterbox bar: the pointer clamps to the edge but isn't pressed,
+    // and the lightgun is out of bounds.
+    lr->core.inputMouseX = 50.0f;
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) == -0x7FFF, "Pointer clamps to the edge off screen");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0, "Pointer not pressed on the letterbox");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 0, "Pointer count 0 on the letterbox");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X) == -0x8000, "Lightgun X out of bounds is -0x8000");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y) == -0x8000, "Lightgun Y out of bounds is -0x8000");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) == 1, "Offscreen trigger pull reloads");
+
+    // Released inside the image.
+    lr->core.inputMouseX = 150.0f;
+    lr->core.inputMouseButtons = 0;
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0, "Pointer not pressed without the button");
+
+    // The deprecated lightgun ids are relative, like the mouse.
+    PushMouseMotion(lr, 150.0f, 150.0f, 6.0f, -4.0f);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_X) == 6, "LIGHTGUN_X is the frame's motion");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_Y) == -4, "LIGHTGUN_Y is the frame's motion");
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_X) == 0, "LIGHTGUN_X is zero without motion");
+
+    // A flipped wheel is turned back around.
+    SDL_Event wheel;
+    SDL_zero(wheel);
+    wheel.type = SDL_EVENT_MOUSE_WHEEL;
+    wheel.wheel.y = 1.0f;
+    wheel.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELUP) == 1, "Normal wheel scrolls up");
+    wheel.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELDOWN) == 1, "Flipped wheel scrolls down");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELUP) == 0, "Flipped wheel doesn't scroll up");
+
+    // Only the X and Y ids exist on a stick.
+    SDLTest_AssertCheck(lr->gamepads[0] != NULL, "Virtual gamepad is on port 0");
+    if (lr->gamepads[0]) {
+        SDL_SetJoystickVirtualAxis(SDL_GetGamepadJoystick(lr->gamepads[0]), SDL_GAMEPAD_AXIS_LEFTY, 12345);
+        SDL_UpdateJoysticks();
+        int16_t ay = SDL_Libretro_InputState(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+        SDLTest_AssertCheck(ay == 12345, "ANALOG_Y reads the stick, got %d", ay);
+        SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, 2) == 0, "Unknown stick id reports 0");
+    }
+
+    // Motion and wheel from before the game loaded aren't delivered to it.
+    PushMouseMotion(lr, 0.0f, 0.0f, 40.0f, 40.0f);
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_LoadGame(lr, NULL);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) == 0, "Motion before the game load is dropped");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELDOWN) == 0, "Wheel before the game load is dropped");
+
+    // Nor is what happens while paused.
+    SDL_Libretro_SetSpeed(lr, 0.0f);
+    PushMouseMotion(lr, 0.0f, 0.0f, 40.0f, 40.0f);
+    SDL_Libretro_HandleEvent(lr, &wheel);
+    SDL_Libretro_Update(lr);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    SDL_Libretro_InputPoll();
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) == 0, "Motion while paused is dropped");
+    SDLTest_AssertCheck(SDL_Libretro_InputState(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_WHEELDOWN) == 0, "Wheel while paused is dropped");
+
+    SDL_Libretro_Destroy(lr);
+    SDL_DetachVirtualJoystick(added.gdevice.which);
     SDL_Quit();
     return TEST_COMPLETED;
 #endif
@@ -4576,10 +4952,22 @@ static int SDLCALL test_OSD(void *arg) {
     // Negative durations are clamped to zero, so the message expires right away.
     SDL_Libretro_SetMessage(lr, "Negative", -5.0);
     SDL_Libretro_SetMessage(lr, "Very negative", -1e300);
-    SDLTest_AssertCheck(lr->osdQueueCount == 2 && lr->osdQueue[0].endTimeMs <= SDL_GetTicks() && lr->osdQueue[1].endTimeMs <= SDL_GetTicks(),
+    SDLTest_AssertCheck(lr->osdQueueCount >= 1 && lr->osdQueue[0].endTimeMs <= SDL_GetTicks() && lr->osdQueue[lr->osdQueueCount - 1].endTimeMs <= SDL_GetTicks(),
         "Negative durations end no later than now");
     SDL_Delay(2);
     SDLTest_AssertCheck(SDL_Libretro_GetMessage(lr) == NULL, "Negative-duration messages have expired");
+
+    // Among equal priorities the newest message is shown, even after an
+    // older one has expired ahead of it in the queue.
+    SDL_Libretro_SetMessage(lr, "State saved", 60.0);
+    SDL_Libretro_SetMessage(lr, "State loaded", 60.0);
+    msg = SDL_Libretro_GetMessage(lr);
+    SDLTest_AssertCheck(msg != NULL && SDL_strcmp(msg, "State loaded") == 0, "The newest equal-priority message is shown, got '%s'", msg ? msg : "(null)");
+    SDL_Libretro_OsdPush(lr, "Important", 60.0, 5, RETRO_MESSAGE_TYPE_NOTIFICATION, -1);
+    SDL_Libretro_SetMessage(lr, "Later", 60.0);
+    msg = SDL_Libretro_GetMessage(lr);
+    SDLTest_AssertCheck(msg != NULL && SDL_strcmp(msg, "Important") == 0, "A higher priority still beats a newer message, got '%s'", msg ? msg : "(null)");
+    SDL_Libretro_SetMessage(lr, NULL, 0.0);
 
     // Absurdly long durations are capped rather than overflowing.
     SDL_Libretro_SetMessage(lr, "Forever", 1e300);
@@ -4778,6 +5166,77 @@ static bool SDLCALL test_EventsFilterClaim(void* userdata, SDL_Event* event) {
     return true;
 }
 
+/* Counts the "Unhandled environment callback" warnings into userdata. */
+static void SDLCALL test_CountUnhandledWarnings(void* userdata, int category, SDL_LogPriority priority, const char* message) {
+    (void)category;
+    (void)priority;
+    if (SDL_strstr(message, "Unhandled environment callback")) (*(int*)userdata)++;
+}
+
+/* Unhandled commands reach the application on every call, but are only warned about once. */
+static int SDLCALL test_EventsUnhandled(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    SDL_Init(SDL_INIT_EVENTS);
+    SDL_Libretro* prevActive = SDL_Libretro_active;
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDL_Libretro_active = lr;
+    const Uint32 cameraEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE);
+    const Uint32 achievementsEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS);
+
+    SDL_LogOutputFunction prevLog;
+    void* prevLogData;
+    SDL_GetLogOutputFunction(&prevLog, &prevLogData);
+    int warnings = 0;
+    SDL_SetLogOutputFunction(test_CountUnhandledWarnings, &warnings);
+
+    // A command probed repeatedly warns once, and pushes an event each time.
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    int payload = 7;
+    for (int i = 0; i < 3; i++) {
+        SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload) == false,
+            "An unwatched command reports unhandled");
+    }
+    SDLTest_AssertCheck(warnings == 1, "The command is warned about once, got %d", warnings);
+    SDLTest_AssertCheck(test_DrainEvents(cameraEvent, NULL) == 3, "Each call pushes an event");
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE, &payload);
+    SDLTest_AssertCheck(warnings == 2, "Another command gets its own warning, got %d", warnings);
+
+    // Achievements support is announced by most cores, so it's never warned
+    // about, but a watch can still implement it.
+    bool supported = true;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &supported) == false,
+        "Unwatched achievements support reports unhandled");
+    SDLTest_AssertCheck(warnings == 2, "Achievements support isn't warned about, got %d", warnings);
+    SDL_Event received;
+    SDL_zero(received);
+    SDLTest_AssertCheck(test_DrainEvents(achievementsEvent, &received) == 1 && received.user.data2 == &supported,
+        "Achievements support is pushed as an event with the core's data");
+    SDL_AddEventWatch(test_EventsWatch, (void*)(uintptr_t)achievementsEvent);
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &supported) == true,
+        "A watch implements achievements support");
+    SDL_RemoveEventWatch(test_EventsWatch, (void*)(uintptr_t)achievementsEvent);
+
+    // The next core warns afresh.
+    SDL_Libretro_UnloadCore(lr);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDL_Libretro_active = lr;
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload);
+    SDLTest_AssertCheck(warnings == 3, "The command is warned about again after a reload, got %d", warnings);
+
+    SDL_SetLogOutputFunction(prevLog, prevLogData);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_Libretro_Destroy(lr);
+    SDL_Libretro_active = prevActive;
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_EventRange(void *arg) {
     (void)arg;
 
@@ -4939,6 +5398,26 @@ static int SDLCALL test_Events(void *arg) {
     SDL_Libretro_SetMessage(lr, "Pending", 5.0);
     SDL_Libretro_SetMessage(lr, "", 0.0);
     SDLTest_AssertCheck(test_DrainEvents(SDL_EVENT_LIBRETRO_MESSAGE, NULL) == 0, "Clearing the queue withdraws its events");
+
+    // A message set again after it expired is new, and pushes MESSAGE again.
+    SDL_Libretro_SetMessage(lr, "State saved", 0.0);
+    SDLTest_AssertCheck(test_DrainEvents(SDL_EVENT_LIBRETRO_MESSAGE, NULL) == 1, "The first showing pushes MESSAGE");
+    SDL_Delay(2);
+    SDLTest_AssertCheck(SDL_Libretro_GetMessage(lr) == NULL, "The message has expired");
+    SDL_Libretro_SetMessage(lr, "State saved", 5.0);
+    SDLTest_AssertCheck(test_DrainEvents(SDL_EVENT_LIBRETRO_MESSAGE, &received) == 1, "A message set again after expiring pushes MESSAGE");
+    SDLTest_AssertCheck(received.user.data2 != NULL && SDL_strcmp((const char*)received.user.data2, "State saved") == 0, "The repeated MESSAGE carries the text");
+    SDL_Libretro_SetMessage(lr, "", 0.0);
+
+    // SDL_Libretro_Update() expires messages on its own, even with no game loaded.
+    SDL_Libretro_SetMessage(lr, "Fleeting", 0.0);
+    SDL_Libretro_SetMessage(lr, "Lasting", 5.0);
+    SDL_Delay(2);
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(lr->osdQueueCount == 1, "Update frees the expired message, %d queued", lr->osdQueueCount);
+    SDLTest_AssertCheck(test_DrainEvents(SDL_EVENT_LIBRETRO_MESSAGE, &received) == 1, "Update withdraws the expired message's event");
+    SDLTest_AssertCheck(received.user.data2 != NULL && SDL_strcmp((const char*)received.user.data2, "Lasting") == 0, "Update keeps the live message's event");
+    SDL_Libretro_SetMessage(lr, "", 0.0);
 
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds");
     SDLTest_AssertCheck(test_DrainEvents(SDL_EVENT_LIBRETRO_GAME_LOADED, &received) == 1,
@@ -5671,13 +6150,13 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(test_MenuIsSubmenuPage(menu->hotkeysKeyboardButton) &&
             cvector_size(menu->hotkeysKeyboardButton->children) == (size_t)SDL_LIBRETRO_MENU_HOTKEY_COUNT + 1,
             "The Hot Keys Keyboard page lists a capture per hotkey before Back");
-        SDL_Libretro_MenuSetActiveParent(menu, menu->hotkeysKeyboardButton->children[0]);
+        nk_console_set_active_parent(menu->hotkeysKeyboardButton->children[0]);
         SDL_zero(event);
         event.type = SDL_EVENT_KEY_UP;
         event.key.key = SDLK_F1;
         SDL_Libretro_HandleMenuEvent(menu, &event);
         SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "The Menu hotkey doesn't close the menu while capturing");
-        SDL_Libretro_MenuSetActiveParent(menu, menu->console);
+        nk_console_set_active_parent(menu->console);
         SDL_Libretro_SetMenuOpen(menu, false);
         SDL_Libretro_MenuResetHotkeys(menu);
         SDL_Libretro_MenuSyncHotkeyBinds(menu);
@@ -5792,7 +6271,7 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_SyncWindow(window);
         menuWindow = nk_window_find(menu->ctx, SDL_LIBRETRO_MENU_WINDOW_TITLE);
         nk_console* aboutBack = menu->aboutButton->children[cvector_size(menu->aboutButton->children) - 1];
-        SDL_Libretro_MenuSetActiveParent(menu, menu->aboutButton);
+        nk_console_set_active_parent(menu->aboutButton);
         nk_console_set_active_widget(aboutBack);
         ((nk_console_top_data*)menu->console->data)->scroll_to_widget = aboutBack;
         for (int i = 0; i < 2; i++) {
@@ -6151,6 +6630,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_RewindBuffer,     "Rewind codec round-trip and capture/step"),
     LIBRETRO_TEST_CASE(test_SRAMAutoSave,     "SRAM auto-save loads and saves with the game"),
     LIBRETRO_TEST_CASE(test_Memory,           "Memory get/set, save/load, and memory map"),
+    LIBRETRO_TEST_CASE(test_PathHelpers,      "Path splitting and core name lookup"),
     LIBRETRO_TEST_CASE(test_SavePath,         "Derived save path and game reload"),
     LIBRETRO_TEST_CASE(test_OptionVisibility, "Core options, categories, and SET_CORE_OPTIONS_DISPLAY"),
     LIBRETRO_TEST_CASE(test_UpdateOptionVisibility, "Update option visibility via core callback"),
@@ -6158,6 +6638,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_OptionValuesFull,  "An option can use every value slot"),
     LIBRETRO_TEST_CASE(test_SerializationQuirks, "SET_SERIALIZATION_QUIRKS and _2 are handled alike"),
     LIBRETRO_TEST_CASE(test_GetOverscan, "GET_OVERSCAN reports overscan is cropped"),
+    LIBRETRO_TEST_CASE(test_EnvironmentQueries, "Preferred HW render and device power follow libretro.h"),
     LIBRETRO_TEST_CASE(test_ProcAddress, "SET_PROC_ADDRESS_CALLBACK backs GetProcAddress"),
     LIBRETRO_TEST_CASE(test_OptionReregister, "Re-registering an option updates it"),
     LIBRETRO_TEST_CASE(test_CategoryReregister, "Re-registering a category updates it"),
@@ -6197,6 +6678,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_VideoEdgeCases,    "Integer fit, empty frames, framebuffer lock and device reset"),
     LIBRETRO_TEST_CASE(test_MouseMotion,       "Mouse deltas come from relative motion events"),
     LIBRETRO_TEST_CASE(test_MousePort,         "Mouse, pointer, and lightgun answer one port"),
+    LIBRETRO_TEST_CASE(test_PointerLightgun,   "Pointer press, lightgun bounds, wheel, and stale mouse deltas"),
     LIBRETRO_TEST_CASE(test_InputDescriptorCopy, "Input descriptors and controller info are deep-copied"),
     LIBRETRO_TEST_CASE(test_LoadGameFailure,   "Failed load resets content state cleanly"),
     LIBRETRO_TEST_CASE(test_EnvCopyAllocFailure, "Env copies fail cleanly when allocation fails"),
@@ -6217,6 +6699,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_VFSTruncate,      "VFS truncate keeps the handle usable"),
     LIBRETRO_TEST_CASE(test_SetVFS,           "SetVFS overrides and PhysFS_Init routing"),
     LIBRETRO_TEST_CASE(test_Events,           "SDL event pushes: env dispatch, watches, and lifecycle"),
+    LIBRETRO_TEST_CASE(test_EventsUnhandled,  "Unhandled env commands warn once and stay claimable"),
     LIBRETRO_TEST_CASE(test_EventRange,       "Create reserves the SDL_EVENT_LIBRETRO range"),
 #ifdef SDL_LIBRETRO_ENABLE_MENU
     LIBRETRO_TEST_CASE(test_Menu,             "Menu create/toggle/update/render lifecycle"),

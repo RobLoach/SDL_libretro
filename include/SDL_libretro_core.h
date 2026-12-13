@@ -76,6 +76,8 @@ static void SDL_Libretro_ReserveEvents(void) {
  * The context starts with default settings: full volume, normal speed, the
  * default keyboard and gamepad mappings, and "SDL_libretro" as the username.
  * The first call in a process also reserves the SDL_EVENT_LIBRETRO event range.
+ * Gamepads that are already connected are opened when SDL_INIT_GAMEPAD has
+ * been initialized; later ones come in through SDL_Libretro_HandleEvent().
  * Only one context can have a core loaded at a time.
  *
  * @returns the new context, or NULL on allocation failure; call SDL_GetError() for more information. Free it with SDL_Libretro_Destroy().
@@ -124,6 +126,9 @@ SDL_Libretro* SDL_Libretro_Create(void) {
         SDL_memcpy(lr->gamepadButtons[port], SDL_Libretro_DefaultGamepadButtons, sizeof(lr->gamepadButtons[port]));
     }
 
+    // Gamepads connected before the context existed won't send an added event.
+    SDL_Libretro_ScanGamepads(lr);
+
     return lr;
 }
 
@@ -170,10 +175,10 @@ void SDL_Libretro_Destroy(SDL_Libretro* lr) {
  *
  * @param lr the libretro context.
  * @param coreName the name of the core to retrieve the path for.
- * @returns the path to the core, or NULL if it wasn't found or the coreName is a path. When several cores share a name, the first in sorted order wins.
+ * @returns the path to the core, or NULL if it wasn't found or the coreName is a path (it contains a separator). When several cores share a name, the first in sorted order wins.
  */
 static const char* SDL_Libretro_GetCorePathFromName(const SDL_Libretro* lr, const char* coreName) {
-    if (!lr || !coreName || !lr->coreLibrary || SDL_strrchr(coreName, '.') != NULL) {
+    if (!lr || !coreName || !lr->coreLibrary || SDL_Libretro_GetBaseName(coreName) != coreName) {
         return NULL;
     }
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
@@ -366,6 +371,19 @@ bool SDL_Libretro_IsCoreReady(const SDL_Libretro* lr) {
 }
 
 /**
+ * @internal
+ * The base name of a path: what follows its last '/' or '\\', whichever comes
+ * last, or the whole path when it has no separator.
+ */
+static const char* SDL_Libretro_GetBaseName(const char* path) {
+    const char* base = path;
+    for (const char* p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    return base;
+}
+
+/**
  * Copy the file name portion of a path into a caller-provided buffer.
  *
  * The leading directory components and (optionally) the trailing extension are stripped. Useful for deriving save/state file names from a content path.
@@ -374,7 +392,7 @@ bool SDL_Libretro_IsCoreReady(const SDL_Libretro* lr) {
  * @param dstSize the size of `dst` in bytes.
  * @param path the source path, may be NULL.
  * @param withExtension if true, keep the file extension; if false, strip it.
- * @returns the length of the resulting string in `dst`, excluding the null terminator (0 on invalid arguments).
+ * @returns the length of the resulting string in `dst`, excluding the null terminator (0 on invalid arguments). Truncation is not reported.
  */
 size_t SDL_Libretro_GetFileName(char* dst, size_t dstSize, const char* path, bool withExtension) {
     if (!dst || dstSize == 0) return 0;
@@ -382,26 +400,29 @@ size_t SDL_Libretro_GetFileName(char* dst, size_t dstSize, const char* path, boo
     if (!path) return 0;
 
     // Skip past the last path separator to the base name.
-    const char* base = SDL_strrchr(path, '/');
-    if (!base) base = SDL_strrchr(path, '\\');
-    base = base ? base + 1 : path;
+    const char* base = SDL_Libretro_GetBaseName(path);
+    size_t len = SDL_strlen(base);
 
-    SDL_strlcpy(dst, base, dstSize);
-
+    // Find the extension in the source, so a truncated copy can't lose the wrong part.
     if (!withExtension) {
-        char* dot = SDL_strrchr(dst, '.');
-        if (dot) *dot = '\0';
+        const char* dot = SDL_strrchr(base, '.');
+        if (dot) len = (size_t)(dot - base);
     }
 
-    return SDL_strlen(dst);
+    if (len >= dstSize) len = dstSize - 1;
+    SDL_memcpy(dst, base, len);
+    dst[len] = '\0';
+
+    return len;
 }
 
 /**
  * @internal
- * The extension of a path, without the dot ("" if none).
+ * The extension of a path, without the dot ("" if none). Only the base name
+ * is searched, so a dot in a directory name is not an extension.
  */
 static const char* SDL_Libretro_GetExtension(const char* path) {
-    const char* dot = SDL_strrchr(path, '.');
+    const char* dot = SDL_strrchr(SDL_Libretro_GetBaseName(path), '.');
     return dot ? dot + 1 : "";
 }
 
@@ -431,13 +452,17 @@ static bool SDL_Libretro_FolderInList(const char* path, const char* pipeList) {
 /**
  * Build a path in the save directory for the currently loaded content.
  *
+ * The content name defaults to the core's name once a core is loaded, so this also works before a game is loaded and for cores running without content.
+ *
  * Produces "<saveDirectory>/<contentName><extension>" (or just "<contentName><extension>" when no save directory is set). Handy for deriving SRAM (".srm"), RTC (".rtc"), or save-state (".state") file names without hardcoding them.
+ *
+ * The content name is the content file's base name; for content loaded out of an archive it's the archive's, so each archive keeps its own saves.
  *
  * @param lr the libretro context.
  * @param extension the extension to append, including the dot (NULL or "" for none).
  * @param dst the destination buffer (always null-terminated when dstSize > 0).
  * @param dstSize the size of `dst` in bytes.
- * @returns the length of the resulting string, or 0 if no content is loaded or on invalid arguments.
+ * @returns the length of the resulting string, or 0 if no core is loaded, on invalid arguments, or when the path does not fit in `dst` (`dst` is then empty); call SDL_GetError() for more information on the latter.
  */
 size_t SDL_Libretro_GetSavePath(const SDL_Libretro* lr, const char* extension, char* dst, size_t dstSize) {
     if (!dst || dstSize == 0) return 0;
@@ -448,14 +473,22 @@ size_t SDL_Libretro_GetSavePath(const SDL_Libretro* lr, const char* extension, c
         extension = "";
     }
 
+    int len;
     if (lr->saveDirectory[0] != '\0') {
-        SDL_snprintf(dst, dstSize, "%s/%s%s", lr->saveDirectory, lr->core.contentName, extension);
+        len = SDL_snprintf(dst, dstSize, "%s/%s%s", lr->saveDirectory, lr->core.contentName, extension);
     }
     else {
-        SDL_snprintf(dst, dstSize, "%s%s", lr->core.contentName, extension);
+        len = SDL_snprintf(dst, dstSize, "%s%s", lr->core.contentName, extension);
     }
 
-    return SDL_strlen(dst);
+    // A truncated path would name the wrong file, so fail instead.
+    if (len < 0 || (size_t)len >= dstSize) {
+        dst[0] = '\0';
+        SDL_SetError("[SDL_Libretro] Save path is too long");
+        return 0;
+    }
+
+    return (size_t)len;
 }
 
 /**
@@ -638,11 +671,9 @@ static void SDL_Libretro_FillGameInfoExt(struct retro_game_info_ext* entry, cons
     entry->ext = ext;
 
     SDL_strlcpy(buffer, path, sizeof(buffer));
-    char* sep = SDL_strrchr(buffer, '/');
-    char* backslash = SDL_strrchr(buffer, '\\');
-    if (!sep || (backslash && backslash > sep)) sep = backslash;
-    if (sep)
-        *sep = '\0';
+    char* base = (char*)SDL_Libretro_GetBaseName(buffer);
+    if (base > buffer)
+        base[-1] = '\0';
     else
         buffer[0] = '\0';
     entry->dir = SDL_strdup(buffer);
@@ -700,18 +731,24 @@ static void SDL_Libretro_ResetContentState(SDL_Libretro* lr) {
  * directory and extension come from `identityPath` instead when it's not NULL,
  * so content spilled to a temp file keeps the name it was given.
  *
+ * The name alone comes from `namePath` when that's not NULL. Content loaded
+ * out of an archive is named after the archive, like RetroArch does, so two
+ * archives holding a file of the same name don't share their save files.
+ *
  * The caller must have cleared gameInfoExt beforehand and is responsible for
  * gameInfoExt.data / .size / .persistent_data.
  *
  * @returns the raw-case extension (a pointer into contentPath) for
  *          need_fullpath / persistent-data lookups.
  */
-static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char* path, const char* identityPath) {
+static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char* path, const char* identityPath, const char* namePath) {
     SDL_strlcpy(lr->core.contentPath, path, sizeof(lr->core.contentPath));
     if (!identityPath) identityPath = path;
 
     // Content base name (no extension) and lower-case extension.
-    SDL_Libretro_GetFileName(lr->core.contentName, sizeof(lr->core.contentName), identityPath, false);
+    if (!namePath || SDL_Libretro_GetFileName(lr->core.contentName, sizeof(lr->core.contentName), namePath, false) == 0) {
+        SDL_Libretro_GetFileName(lr->core.contentName, sizeof(lr->core.contentName), identityPath, false);
+    }
     const char* ext = SDL_Libretro_GetContentExtension(lr);
     SDL_strlcpy(lr->core.contentExt, SDL_Libretro_GetExtension(identityPath), sizeof(lr->core.contentExt));
     for (char* c = lr->core.contentExt; *c; c++)
@@ -719,10 +756,9 @@ static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char*
 
     // Directory containing the content file.
     SDL_strlcpy(lr->core.contentDir, identityPath, sizeof(lr->core.contentDir));
-    char* sep = SDL_strrchr(lr->core.contentDir, '/');
-    if (!sep) sep = SDL_strrchr(lr->core.contentDir, '\\');
-    if (sep)
-        *sep = '\0';
+    char* base = (char*)SDL_Libretro_GetBaseName(lr->core.contentDir);
+    if (base > lr->core.contentDir)
+        base[-1] = '\0';
     else
         lr->core.contentDir[0] = '\0';
 
@@ -856,6 +892,9 @@ static bool SDL_Libretro_FinishGameLoad(SDL_Libretro* lr) {
     lr->core.gameLoaded = true;
     lr->core.frameRun = false;
 
+    // Mouse motion from before the game was loaded isn't meant for it.
+    SDL_Libretro_ResetMouseAccumulators(lr);
+
     // Re-apply the app's port devices; cores expect them after retro_load_game().
     for (unsigned port = 0; port < SDL_LIBRETRO_MAX_USERS; port++) {
         if (lr->core.portDeviceMap[port] != RETRO_DEVICE_JOYPAD) {
@@ -909,7 +948,9 @@ static bool SDL_Libretro_FinishGameLoad(SDL_Libretro* lr) {
  * Takes ownership of `fileData` (content bytes already read from an IOStream;
  * NULL to read them from `gamePath` when the core wants a data buffer). The
  * content identity (name, dir, ext) comes from `identityPath` when it's not
- * NULL, otherwise from `gamePath`. The core must already be loaded.
+ * NULL, otherwise from `gamePath`; `namePath`, when not NULL, overrides just
+ * the name (see SDL_Libretro_SetContentIdentity()). The core must already be
+ * loaded.
  */
 /**
  * @internal
@@ -923,7 +964,7 @@ static bool SDL_Libretro_ContentExists(const SDL_Libretro* lr, const char* path)
     return SDL_GetPathInfo(path, NULL);
 }
 
-static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, const char* identityPath, void* fileData, size_t fileSize) {
+static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, const char* identityPath, const char* namePath, void* fileData, size_t fileSize) {
     // Check what can be checked before unloading anything, so a request that's
     // bound to fail leaves the running game alone.
 
@@ -960,7 +1001,7 @@ static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, 
     SDL_memset(&lr->core.gameInfoExt, 0, sizeof(lr->core.gameInfoExt));
 
     if (gamePath) {
-        const char* ext = SDL_Libretro_SetContentIdentity(lr, gamePath, identityPath);
+        const char* ext = SDL_Libretro_SetContentIdentity(lr, gamePath, identityPath, namePath);
 
         bool needFullpath = SDL_Libretro_ContentNeedsFullpath(lr, ext);
         persistData = SDL_Libretro_ContentPersistData(lr, ext);
@@ -1029,7 +1070,7 @@ static bool SDL_Libretro_LoadGameFile(SDL_Libretro* lr, const char* gamePath) {
         return false;
     }
 
-    return SDL_Libretro_LoadGameCommon(lr, gamePath, NULL, NULL, 0);
+    return SDL_Libretro_LoadGameCommon(lr, gamePath, NULL, NULL, NULL, 0);
 }
 
 /**
@@ -1219,7 +1260,7 @@ bool SDL_Libretro_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const char* p
         size_t fileSize = 0;
         void* fileData = SDL_LoadFile_IO(src, &fileSize, closeio);
         if (!fileData) return false;
-        return SDL_Libretro_LoadGameCommon(lr, path, NULL, fileData, fileSize);
+        return SDL_Libretro_LoadGameCommon(lr, path, NULL, NULL, fileData, fileSize);
     }
 
     // The core wants a real file: spill the stream to the temp directory and
@@ -1232,7 +1273,7 @@ bool SDL_Libretro_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const char* p
 
     // The temp path is recorded only after the load, so the UnloadGame inside
     // SDL_Libretro_LoadGameCommon() doesn't remove the file it's about to use.
-    bool result = SDL_Libretro_LoadGameCommon(lr, tempPath, path, NULL, 0);
+    bool result = SDL_Libretro_LoadGameCommon(lr, tempPath, path, NULL, NULL, 0);
     if (result) {
         SDL_strlcpy(lr->core.contentTempPath, tempPath, sizeof(lr->core.contentTempPath));
     }
@@ -1340,7 +1381,7 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
     // GET_GAME_INFO_EXT is valid while loading the game.
     SDL_memset(&lr->core.gameInfoExt, 0, sizeof(lr->core.gameInfoExt));
     if (paths[0]) {
-        SDL_Libretro_SetContentIdentity(lr, paths[0], NULL);
+        SDL_Libretro_SetContentIdentity(lr, paths[0], NULL, NULL);
         lr->core.gameInfoExt.data = gameInfos[0].data;
         lr->core.gameInfoExt.size = gameInfos[0].size;
         lr->core.gameInfoExt.persistent_data = false;
@@ -1481,7 +1522,7 @@ bool SDL_Libretro_IsGameReady(const SDL_Libretro* lr) {
  * supports_no_game flag in its .info file.
  *
  * @param lr the libretro context.
- * @returns false when the loaded core can start without content, true otherwise (including when no core is loaded).
+ * @returns false when the loaded core can start without content, true otherwise (including when no core is loaded); false when lr is NULL.
  *
  * @see SDL_Libretro_LoadGame()
  */
@@ -1585,14 +1626,19 @@ static void SDL_Libretro_Tick(SDL_Libretro* lr, retro_usec_t frameTimeUsec) {
  * the core has requested shutdown, and a negative speed steps backwards
  * through the rewind buffer when rewind is enabled.
  *
- * @param lr the libretro context. Does nothing when lr is NULL or no game is loaded.
+ * @param lr the libretro context. Does nothing when lr is NULL, and only expires on-screen messages when no game is loaded.
  *
  * @see SDL_Libretro_SetSpeed()
  * @see SDL_Libretro_Render()
  */
 void SDL_Libretro_Update(SDL_Libretro* lr) {
+    if (!lr) return;
+
+    // Expire on-screen messages first, so it happens with no game loaded too.
+    SDL_Libretro_OsdExpire(lr);
+
     // Once the core asks to shut down, it doesn't expect to run again.
-    if (!lr || !lr->core.gameLoaded || lr->core.shutdown) return;
+    if (!lr->core.gameLoaded || lr->core.shutdown) return;
 
     // Pending Video Driver Reinit
     if (lr->core.videoReinitPending) {
@@ -1609,6 +1655,8 @@ void SDL_Libretro_Update(SDL_Libretro* lr) {
     // Paused: Do nothing when speed is zero. The frame-time clock restarts on resume, so the pause isn't reported as one long frame.
     if (lr->core.speed == 0.0f) {
         lr->core.runloop_frame_time_last = 0;
+        // Mouse motion made while paused isn't meant for the game.
+        SDL_Libretro_ResetMouseAccumulators(lr);
         return;
     }
 
@@ -2202,8 +2250,10 @@ float SDL_Libretro_GetVolume(const SDL_Libretro* lr) {
  * SDL_Libretro_SetRewindEnabled() and the game's state can be captured;
  * otherwise it is clamped to 0.0f (paused).
  * Audio is pitched to match. The speed resets to 1.0f whenever a core is
- * loaded, and the call is ignored while the core has a fast-forward override
- * active that inhibits toggling.
+ * loaded. While the core inhibits toggling through
+ * RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, the call is ignored when the
+ * core's fast-forward override is active, and otherwise when it would
+ * fast-forward (a speed above 1.0f).
  *
  * @param lr the libretro context.
  * @param speed the speed multiplier.
@@ -2215,7 +2265,8 @@ float SDL_Libretro_GetVolume(const SDL_Libretro* lr) {
 void SDL_Libretro_SetSpeed(SDL_Libretro* lr, float speed) {
     if (!lr) return;
 
-    if (lr->core.fastforwardOverrideActive && lr->core.fastforwardOverride.inhibit_toggle) return;
+    // inhibit_toggle gives the core exclusive control over fast-forward: its own stays as it is, and the user can't start one.
+    if (lr->core.fastforwardOverride.inhibit_toggle && (lr->core.fastforwardOverrideActive || speed > 1.0f)) return;
 
     if (speed < 0.0f && lr->rewindEnabled && lr->rewindReference) {
         lr->core.speed = speed;
@@ -2257,7 +2308,9 @@ float SDL_Libretro_GetSpeed(const SDL_Libretro* lr) {
  * Indicates whether the core is forcing fast-forward through RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE.
  *
  * While active, the core controls the speed; if it also inhibits toggling,
- * SDL_Libretro_SetSpeed() is ignored.
+ * SDL_Libretro_SetSpeed() is ignored. A core may inhibit toggling without
+ * forcing fast-forward, which only stops SDL_Libretro_SetSpeed() from
+ * fast-forwarding.
  *
  * @param lr the libretro context.
  * @returns true while the core's fast-forward override is active, false otherwise or when lr is NULL.

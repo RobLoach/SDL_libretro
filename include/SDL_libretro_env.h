@@ -82,6 +82,9 @@ static void SDL_Libretro_PerfRegister(struct retro_perf_counter* counter) {
 
     if (lr->core.perfCounterCount >= SDL_arraysize(lr->core.perfCounters)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "PERF: counter registry full (%u), dropping '%s'", lr->core.perfCounterCount, counter->ident ? counter->ident : "?");
+        // Mark it registered anyway, so RETRO_PERFORMANCE_INIT doesn't try
+        // again, and warn again, on every call; it's just left out of the log.
+        counter->registered = true;
         return;
     }
 
@@ -703,8 +706,8 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             return true;
         }
 
-        // SET_SERIALIZATION_QUIRKS_2 is a newer number for the same command,
-        // with the same data; cores use either.
+        // SET_SERIALIZATION_QUIRKS_2 is a legacy compatibility shim for the
+        // same command, with the same data; cores use either.
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS_2: {
             if (!data) return true;
@@ -768,6 +771,11 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                 // false hands control back to the frontend: restore the user's speed, don't force 1x.
                 lr->core.speed = lr->core.fastforwardOverrideSavedSpeed;
             }
+            // {fastforward=false, inhibit_toggle=true} disables fast-forward
+            // outright, so also stop one the user already had running.
+            if (!lr->core.fastforwardOverride.fastforward && lr->core.fastforwardOverride.inhibit_toggle && lr->core.speed > 1.0f) {
+                lr->core.speed = 1.0f;
+            }
             if (lr->core.fastforwardOverride.notification && wasActive != lr->core.fastforwardOverrideActive) {
                 SDL_Libretro_SetMessage(lr, lr->core.fastforwardOverride.fastforward ? "Fast-Forward" : "Normal Speed", 3.0);
             }
@@ -788,10 +796,12 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
 
         case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER: {
             if (!data) return false;
-            // Software rendering only; reporting RETRO_HW_CONTEXT_NONE lets
-            // GL/Vulkan-capable cores fall back to their software path.
+            // Software rendering only. The value is set even though the call
+            // returns false: true would say another hardware rendering API can
+            // be used, and SET_HW_RENDER is refused. false tells the core to
+            // fall back to its software path.
             *(unsigned*)data = RETRO_HW_CONTEXT_NONE;
-            return true;
+            return false;
         }
 
         case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: {
@@ -850,7 +860,8 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
 
         case RETRO_ENVIRONMENT_GET_JIT_CAPABLE: {
             if (!data) return false;
-#if defined(SDL_PLATFORM_EMSCRIPTEN)
+#if defined(SDL_PLATFORM_EMSCRIPTEN) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS) || defined(SDL_PLATFORM_VISIONOS)
+            // No writable and executable memory for an application here.
             *(bool*)data = false;
 #else
             *(bool*)data = true;
@@ -1309,9 +1320,9 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_DEVICE_POWER: {
             if (!data) return true;
             struct retro_device_power* power = (struct retro_device_power*)data;
+            int seconds;
             int percent;
-            SDL_PowerState sdl_state = SDL_GetPowerInfo(&power->seconds, &percent);
-            switch (sdl_state) {
+            switch (SDL_GetPowerInfo(&seconds, &percent)) {
                 case SDL_POWERSTATE_ON_BATTERY:
                     power->state = RETRO_POWERSTATE_DISCHARGING;
                     break;
@@ -1325,8 +1336,12 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                     power->state = RETRO_POWERSTATE_PLUGGED_IN;
                     break;
                 default:
+                    // RETRO_POWERSTATE_UNKNOWN is never reported: the call
+                    // fails instead, and leaves the core's struct untouched.
                     return false;
             }
+            // The time left only applies while discharging.
+            power->seconds = power->state == RETRO_POWERSTATE_DISCHARGING ? seconds : RETRO_POWERSTATE_NO_ESTIMATE;
             power->percent = (int8_t)percent;
             return true;
         }
@@ -1358,12 +1373,6 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             return true;
         }
 
-        case 42:
-        case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS: {
-            // Completely ignore a request for achievements support, for now.
-            return false;
-        }
-
         // Anything else, including commands the library chooses not to
         // implement (camera, location, hardware rendering, achievements):
         // let the application implement the command through an event watch
@@ -1372,7 +1381,15 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             if (SDL_Libretro_PushEnvEvent(lr, cmd, data)) {
                 return true;
             }
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Unhandled environment callback: %u", cmd);
+            // Warn once per command number per core load, and never about
+            // achievements support, which most cores announce.
+            const unsigned number = cmd & 0x3FF;
+            Uint32* warned = &lr->core.unhandledEnvWarned[number / 32];
+            const Uint32 bit = (Uint32)1 << (number % 32);
+            if (!(*warned & bit) && number != (RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS & 0x3FF)) {
+                *warned |= bit;
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Unhandled environment callback: %u", cmd);
+            }
             return false;
         }
     }

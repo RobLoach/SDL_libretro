@@ -69,6 +69,135 @@ static bool SDL_Libretro_AnalogToDigitalPressed(const SDL_Libretro* lr, unsigned
 
 /**
  * @internal
+ * The one table behind both keyboard lookups: each RETROK_* and the SDL
+ * physical key it stands for, one row per key so the polled state and the
+ * keyboard callback cannot disagree.
+ *
+ * RETROK_* names a key by its unshifted US symbol, so the shifted symbols
+ * (RETROK_EXCLAIM, RETROK_HASH, RETROK_PLUS...) have no key of their own and
+ * are left out: they always read as not pressed, and reach the core as the
+ * character of the keyboard callback instead. The Windows/Command keys are
+ * RETROK_LSUPER/RSUPER, as in RetroArch, so RETROK_LMETA/RMETA have no key.
+ */
+#define SDL_LIBRETRO_KEYMAP(X)                        \
+    X(RETROK_BACKSPACE, SDL_SCANCODE_BACKSPACE)       \
+    X(RETROK_TAB, SDL_SCANCODE_TAB)                   \
+    X(RETROK_CLEAR, SDL_SCANCODE_CLEAR)               \
+    X(RETROK_PAUSE, SDL_SCANCODE_PAUSE)               \
+    X(RETROK_RETURN, SDL_SCANCODE_RETURN)             \
+    X(RETROK_ESCAPE, SDL_SCANCODE_ESCAPE)             \
+    X(RETROK_SPACE, SDL_SCANCODE_SPACE)               \
+    X(RETROK_QUOTE, SDL_SCANCODE_APOSTROPHE)          \
+    X(RETROK_COMMA, SDL_SCANCODE_COMMA)               \
+    X(RETROK_MINUS, SDL_SCANCODE_MINUS)               \
+    X(RETROK_PERIOD, SDL_SCANCODE_PERIOD)             \
+    X(RETROK_SLASH, SDL_SCANCODE_SLASH)               \
+    X(RETROK_0, SDL_SCANCODE_0)                       \
+    X(RETROK_1, SDL_SCANCODE_1)                       \
+    X(RETROK_2, SDL_SCANCODE_2)                       \
+    X(RETROK_3, SDL_SCANCODE_3)                       \
+    X(RETROK_4, SDL_SCANCODE_4)                       \
+    X(RETROK_5, SDL_SCANCODE_5)                       \
+    X(RETROK_6, SDL_SCANCODE_6)                       \
+    X(RETROK_7, SDL_SCANCODE_7)                       \
+    X(RETROK_8, SDL_SCANCODE_8)                       \
+    X(RETROK_9, SDL_SCANCODE_9)                       \
+    X(RETROK_SEMICOLON, SDL_SCANCODE_SEMICOLON)       \
+    X(RETROK_EQUALS, SDL_SCANCODE_EQUALS)             \
+    X(RETROK_LEFTBRACKET, SDL_SCANCODE_LEFTBRACKET)   \
+    X(RETROK_BACKSLASH, SDL_SCANCODE_BACKSLASH)       \
+    X(RETROK_RIGHTBRACKET, SDL_SCANCODE_RIGHTBRACKET) \
+    X(RETROK_BACKQUOTE, SDL_SCANCODE_GRAVE)           \
+    X(RETROK_a, SDL_SCANCODE_A)                       \
+    X(RETROK_b, SDL_SCANCODE_B)                       \
+    X(RETROK_c, SDL_SCANCODE_C)                       \
+    X(RETROK_d, SDL_SCANCODE_D)                       \
+    X(RETROK_e, SDL_SCANCODE_E)                       \
+    X(RETROK_f, SDL_SCANCODE_F)                       \
+    X(RETROK_g, SDL_SCANCODE_G)                       \
+    X(RETROK_h, SDL_SCANCODE_H)                       \
+    X(RETROK_i, SDL_SCANCODE_I)                       \
+    X(RETROK_j, SDL_SCANCODE_J)                       \
+    X(RETROK_k, SDL_SCANCODE_K)                       \
+    X(RETROK_l, SDL_SCANCODE_L)                       \
+    X(RETROK_m, SDL_SCANCODE_M)                       \
+    X(RETROK_n, SDL_SCANCODE_N)                       \
+    X(RETROK_o, SDL_SCANCODE_O)                       \
+    X(RETROK_p, SDL_SCANCODE_P)                       \
+    X(RETROK_q, SDL_SCANCODE_Q)                       \
+    X(RETROK_r, SDL_SCANCODE_R)                       \
+    X(RETROK_s, SDL_SCANCODE_S)                       \
+    X(RETROK_t, SDL_SCANCODE_T)                       \
+    X(RETROK_u, SDL_SCANCODE_U)                       \
+    X(RETROK_v, SDL_SCANCODE_V)                       \
+    X(RETROK_w, SDL_SCANCODE_W)                       \
+    X(RETROK_x, SDL_SCANCODE_X)                       \
+    X(RETROK_y, SDL_SCANCODE_Y)                       \
+    X(RETROK_z, SDL_SCANCODE_Z)                       \
+    X(RETROK_DELETE, SDL_SCANCODE_DELETE)             \
+    X(RETROK_KP0, SDL_SCANCODE_KP_0)                  \
+    X(RETROK_KP1, SDL_SCANCODE_KP_1)                  \
+    X(RETROK_KP2, SDL_SCANCODE_KP_2)                  \
+    X(RETROK_KP3, SDL_SCANCODE_KP_3)                  \
+    X(RETROK_KP4, SDL_SCANCODE_KP_4)                  \
+    X(RETROK_KP5, SDL_SCANCODE_KP_5)                  \
+    X(RETROK_KP6, SDL_SCANCODE_KP_6)                  \
+    X(RETROK_KP7, SDL_SCANCODE_KP_7)                  \
+    X(RETROK_KP8, SDL_SCANCODE_KP_8)                  \
+    X(RETROK_KP9, SDL_SCANCODE_KP_9)                  \
+    X(RETROK_KP_PERIOD, SDL_SCANCODE_KP_PERIOD)       \
+    X(RETROK_KP_DIVIDE, SDL_SCANCODE_KP_DIVIDE)       \
+    X(RETROK_KP_MULTIPLY, SDL_SCANCODE_KP_MULTIPLY)   \
+    X(RETROK_KP_MINUS, SDL_SCANCODE_KP_MINUS)         \
+    X(RETROK_KP_PLUS, SDL_SCANCODE_KP_PLUS)           \
+    X(RETROK_KP_ENTER, SDL_SCANCODE_KP_ENTER)         \
+    X(RETROK_KP_EQUALS, SDL_SCANCODE_KP_EQUALS)       \
+    X(RETROK_UP, SDL_SCANCODE_UP)                     \
+    X(RETROK_DOWN, SDL_SCANCODE_DOWN)                 \
+    X(RETROK_RIGHT, SDL_SCANCODE_RIGHT)               \
+    X(RETROK_LEFT, SDL_SCANCODE_LEFT)                 \
+    X(RETROK_INSERT, SDL_SCANCODE_INSERT)             \
+    X(RETROK_HOME, SDL_SCANCODE_HOME)                 \
+    X(RETROK_END, SDL_SCANCODE_END)                   \
+    X(RETROK_PAGEUP, SDL_SCANCODE_PAGEUP)             \
+    X(RETROK_PAGEDOWN, SDL_SCANCODE_PAGEDOWN)         \
+    X(RETROK_F1, SDL_SCANCODE_F1)                     \
+    X(RETROK_F2, SDL_SCANCODE_F2)                     \
+    X(RETROK_F3, SDL_SCANCODE_F3)                     \
+    X(RETROK_F4, SDL_SCANCODE_F4)                     \
+    X(RETROK_F5, SDL_SCANCODE_F5)                     \
+    X(RETROK_F6, SDL_SCANCODE_F6)                     \
+    X(RETROK_F7, SDL_SCANCODE_F7)                     \
+    X(RETROK_F8, SDL_SCANCODE_F8)                     \
+    X(RETROK_F9, SDL_SCANCODE_F9)                     \
+    X(RETROK_F10, SDL_SCANCODE_F10)                   \
+    X(RETROK_F11, SDL_SCANCODE_F11)                   \
+    X(RETROK_F12, SDL_SCANCODE_F12)                   \
+    X(RETROK_F13, SDL_SCANCODE_F13)                   \
+    X(RETROK_F14, SDL_SCANCODE_F14)                   \
+    X(RETROK_F15, SDL_SCANCODE_F15)                   \
+    X(RETROK_NUMLOCK, SDL_SCANCODE_NUMLOCKCLEAR)      \
+    X(RETROK_CAPSLOCK, SDL_SCANCODE_CAPSLOCK)         \
+    X(RETROK_SCROLLOCK, SDL_SCANCODE_SCROLLLOCK)      \
+    X(RETROK_RSHIFT, SDL_SCANCODE_RSHIFT)             \
+    X(RETROK_LSHIFT, SDL_SCANCODE_LSHIFT)             \
+    X(RETROK_RCTRL, SDL_SCANCODE_RCTRL)               \
+    X(RETROK_LCTRL, SDL_SCANCODE_LCTRL)               \
+    X(RETROK_RALT, SDL_SCANCODE_RALT)                 \
+    X(RETROK_LALT, SDL_SCANCODE_LALT)                 \
+    X(RETROK_LSUPER, SDL_SCANCODE_LGUI)               \
+    X(RETROK_RSUPER, SDL_SCANCODE_RGUI)               \
+    X(RETROK_MODE, SDL_SCANCODE_MODE)                 \
+    X(RETROK_HELP, SDL_SCANCODE_HELP)                 \
+    X(RETROK_PRINT, SDL_SCANCODE_PRINTSCREEN)         \
+    X(RETROK_SYSREQ, SDL_SCANCODE_SYSREQ)             \
+    X(RETROK_MENU, SDL_SCANCODE_APPLICATION)          \
+    X(RETROK_POWER, SDL_SCANCODE_POWER)               \
+    X(RETROK_UNDO, SDL_SCANCODE_UNDO)                 \
+    X(RETROK_OEM_102, SDL_SCANCODE_NONUSBACKSLASH)
+
+/**
+ * @internal
  * Ports a RETROK_* to a SDL_SCANCODE_*
  *
  * @see RETROK_BACKSPACE
@@ -77,123 +206,10 @@ static bool SDL_Libretro_AnalogToDigitalPressed(const SDL_Libretro* lr, unsigned
  */
 static SDL_Scancode SDL_Libretro_RetroKeyToScancode(unsigned key) {
     switch (key) {
-        case RETROK_BACKSPACE: return SDL_SCANCODE_BACKSPACE;
-        case RETROK_TAB: return SDL_SCANCODE_TAB;
-        case RETROK_RETURN: return SDL_SCANCODE_RETURN;
-        case RETROK_ESCAPE: return SDL_SCANCODE_ESCAPE;
-        case RETROK_SPACE: return SDL_SCANCODE_SPACE;
-        case RETROK_EXCLAIM: return SDL_SCANCODE_1;
-        case RETROK_QUOTEDBL: return SDL_SCANCODE_APOSTROPHE;
-        case RETROK_HASH: return SDL_SCANCODE_3;
-        case RETROK_DOLLAR: return SDL_SCANCODE_4;
-        case RETROK_AMPERSAND: return SDL_SCANCODE_7;
-        case RETROK_QUOTE: return SDL_SCANCODE_APOSTROPHE;
-        case RETROK_LEFTPAREN: return SDL_SCANCODE_9;
-        case RETROK_RIGHTPAREN: return SDL_SCANCODE_0;
-        case RETROK_ASTERISK: return SDL_SCANCODE_8;
-        case RETROK_PLUS: return SDL_SCANCODE_EQUALS;
-        case RETROK_COMMA: return SDL_SCANCODE_COMMA;
-        case RETROK_MINUS: return SDL_SCANCODE_MINUS;
-        case RETROK_PERIOD: return SDL_SCANCODE_PERIOD;
-        case RETROK_SLASH: return SDL_SCANCODE_SLASH;
-        case RETROK_0: return SDL_SCANCODE_0;
-        case RETROK_1: return SDL_SCANCODE_1;
-        case RETROK_2: return SDL_SCANCODE_2;
-        case RETROK_3: return SDL_SCANCODE_3;
-        case RETROK_4: return SDL_SCANCODE_4;
-        case RETROK_5: return SDL_SCANCODE_5;
-        case RETROK_6: return SDL_SCANCODE_6;
-        case RETROK_7: return SDL_SCANCODE_7;
-        case RETROK_8: return SDL_SCANCODE_8;
-        case RETROK_9: return SDL_SCANCODE_9;
-        case RETROK_SEMICOLON: return SDL_SCANCODE_SEMICOLON;
-        case RETROK_EQUALS: return SDL_SCANCODE_EQUALS;
-        case RETROK_LEFTBRACKET: return SDL_SCANCODE_LEFTBRACKET;
-        case RETROK_BACKSLASH: return SDL_SCANCODE_BACKSLASH;
-        case RETROK_RIGHTBRACKET: return SDL_SCANCODE_RIGHTBRACKET;
-        case RETROK_BACKQUOTE: return SDL_SCANCODE_GRAVE;
-        case RETROK_a: return SDL_SCANCODE_A;
-        case RETROK_b: return SDL_SCANCODE_B;
-        case RETROK_c: return SDL_SCANCODE_C;
-        case RETROK_d: return SDL_SCANCODE_D;
-        case RETROK_e: return SDL_SCANCODE_E;
-        case RETROK_f: return SDL_SCANCODE_F;
-        case RETROK_g: return SDL_SCANCODE_G;
-        case RETROK_h: return SDL_SCANCODE_H;
-        case RETROK_i: return SDL_SCANCODE_I;
-        case RETROK_j: return SDL_SCANCODE_J;
-        case RETROK_k: return SDL_SCANCODE_K;
-        case RETROK_l: return SDL_SCANCODE_L;
-        case RETROK_m: return SDL_SCANCODE_M;
-        case RETROK_n: return SDL_SCANCODE_N;
-        case RETROK_o: return SDL_SCANCODE_O;
-        case RETROK_p: return SDL_SCANCODE_P;
-        case RETROK_q: return SDL_SCANCODE_Q;
-        case RETROK_r: return SDL_SCANCODE_R;
-        case RETROK_s: return SDL_SCANCODE_S;
-        case RETROK_t: return SDL_SCANCODE_T;
-        case RETROK_u: return SDL_SCANCODE_U;
-        case RETROK_v: return SDL_SCANCODE_V;
-        case RETROK_w: return SDL_SCANCODE_W;
-        case RETROK_x: return SDL_SCANCODE_X;
-        case RETROK_y: return SDL_SCANCODE_Y;
-        case RETROK_z: return SDL_SCANCODE_Z;
-        case RETROK_DELETE: return SDL_SCANCODE_DELETE;
-        case RETROK_KP0: return SDL_SCANCODE_KP_0;
-        case RETROK_KP1: return SDL_SCANCODE_KP_1;
-        case RETROK_KP2: return SDL_SCANCODE_KP_2;
-        case RETROK_KP3: return SDL_SCANCODE_KP_3;
-        case RETROK_KP4: return SDL_SCANCODE_KP_4;
-        case RETROK_KP5: return SDL_SCANCODE_KP_5;
-        case RETROK_KP6: return SDL_SCANCODE_KP_6;
-        case RETROK_KP7: return SDL_SCANCODE_KP_7;
-        case RETROK_KP8: return SDL_SCANCODE_KP_8;
-        case RETROK_KP9: return SDL_SCANCODE_KP_9;
-        case RETROK_KP_PERIOD: return SDL_SCANCODE_KP_PERIOD;
-        case RETROK_KP_DIVIDE: return SDL_SCANCODE_KP_DIVIDE;
-        case RETROK_KP_MULTIPLY: return SDL_SCANCODE_KP_MULTIPLY;
-        case RETROK_KP_MINUS: return SDL_SCANCODE_KP_MINUS;
-        case RETROK_KP_PLUS: return SDL_SCANCODE_KP_PLUS;
-        case RETROK_KP_ENTER: return SDL_SCANCODE_KP_ENTER;
-        case RETROK_KP_EQUALS: return SDL_SCANCODE_KP_EQUALS;
-        case RETROK_UP: return SDL_SCANCODE_UP;
-        case RETROK_DOWN: return SDL_SCANCODE_DOWN;
-        case RETROK_RIGHT: return SDL_SCANCODE_RIGHT;
-        case RETROK_LEFT: return SDL_SCANCODE_LEFT;
-        case RETROK_INSERT: return SDL_SCANCODE_INSERT;
-        case RETROK_HOME: return SDL_SCANCODE_HOME;
-        case RETROK_END: return SDL_SCANCODE_END;
-        case RETROK_PAGEUP: return SDL_SCANCODE_PAGEUP;
-        case RETROK_PAGEDOWN: return SDL_SCANCODE_PAGEDOWN;
-        case RETROK_F1: return SDL_SCANCODE_F1;
-        case RETROK_F2: return SDL_SCANCODE_F2;
-        case RETROK_F3: return SDL_SCANCODE_F3;
-        case RETROK_F4: return SDL_SCANCODE_F4;
-        case RETROK_F5: return SDL_SCANCODE_F5;
-        case RETROK_F6: return SDL_SCANCODE_F6;
-        case RETROK_F7: return SDL_SCANCODE_F7;
-        case RETROK_F8: return SDL_SCANCODE_F8;
-        case RETROK_F9: return SDL_SCANCODE_F9;
-        case RETROK_F10: return SDL_SCANCODE_F10;
-        case RETROK_F11: return SDL_SCANCODE_F11;
-        case RETROK_F12: return SDL_SCANCODE_F12;
-        case RETROK_F13: return SDL_SCANCODE_F13;
-        case RETROK_F14: return SDL_SCANCODE_F14;
-        case RETROK_F15: return SDL_SCANCODE_F15;
-        case RETROK_NUMLOCK: return SDL_SCANCODE_NUMLOCKCLEAR;
-        case RETROK_CAPSLOCK: return SDL_SCANCODE_CAPSLOCK;
-        case RETROK_SCROLLOCK: return SDL_SCANCODE_SCROLLLOCK;
-        case RETROK_RSHIFT: return SDL_SCANCODE_RSHIFT;
-        case RETROK_LSHIFT: return SDL_SCANCODE_LSHIFT;
-        case RETROK_RCTRL: return SDL_SCANCODE_RCTRL;
-        case RETROK_LCTRL: return SDL_SCANCODE_LCTRL;
-        case RETROK_RALT: return SDL_SCANCODE_RALT;
-        case RETROK_LALT: return SDL_SCANCODE_LALT;
-        case RETROK_RMETA: return SDL_SCANCODE_RGUI;
-        case RETROK_LMETA: return SDL_SCANCODE_LGUI;
-        case RETROK_RSUPER: return SDL_SCANCODE_RGUI;
-        case RETROK_LSUPER: return SDL_SCANCODE_LGUI;
-        case RETROK_MENU: return SDL_SCANCODE_MENU;
+#define SDL_LIBRETRO_KEYMAP_CASE(retrokey, scancode) \
+    case retrokey: return scancode;
+        SDL_LIBRETRO_KEYMAP(SDL_LIBRETRO_KEYMAP_CASE)
+#undef SDL_LIBRETRO_KEYMAP_CASE
         default: return SDL_SCANCODE_UNKNOWN;
     }
 }
@@ -208,112 +224,10 @@ static SDL_Scancode SDL_Libretro_RetroKeyToScancode(unsigned key) {
  */
 static unsigned SDL_Libretro_ScancodeToRetroKey(SDL_Scancode scancode) {
     switch (scancode) {
-        case SDL_SCANCODE_BACKSPACE: return RETROK_BACKSPACE;
-        case SDL_SCANCODE_TAB: return RETROK_TAB;
-        case SDL_SCANCODE_RETURN: return RETROK_RETURN;
-        case SDL_SCANCODE_ESCAPE: return RETROK_ESCAPE;
-        case SDL_SCANCODE_SPACE: return RETROK_SPACE;
-        case SDL_SCANCODE_APOSTROPHE: return RETROK_QUOTE;
-        case SDL_SCANCODE_COMMA: return RETROK_COMMA;
-        case SDL_SCANCODE_MINUS: return RETROK_MINUS;
-        case SDL_SCANCODE_PERIOD: return RETROK_PERIOD;
-        case SDL_SCANCODE_SLASH: return RETROK_SLASH;
-        case SDL_SCANCODE_0: return RETROK_0;
-        case SDL_SCANCODE_1: return RETROK_1;
-        case SDL_SCANCODE_2: return RETROK_2;
-        case SDL_SCANCODE_3: return RETROK_3;
-        case SDL_SCANCODE_4: return RETROK_4;
-        case SDL_SCANCODE_5: return RETROK_5;
-        case SDL_SCANCODE_6: return RETROK_6;
-        case SDL_SCANCODE_7: return RETROK_7;
-        case SDL_SCANCODE_8: return RETROK_8;
-        case SDL_SCANCODE_9: return RETROK_9;
-        case SDL_SCANCODE_SEMICOLON: return RETROK_SEMICOLON;
-        case SDL_SCANCODE_EQUALS: return RETROK_EQUALS;
-        case SDL_SCANCODE_LEFTBRACKET: return RETROK_LEFTBRACKET;
-        case SDL_SCANCODE_BACKSLASH: return RETROK_BACKSLASH;
-        case SDL_SCANCODE_RIGHTBRACKET: return RETROK_RIGHTBRACKET;
-        case SDL_SCANCODE_GRAVE: return RETROK_BACKQUOTE;
-        case SDL_SCANCODE_A: return RETROK_a;
-        case SDL_SCANCODE_B: return RETROK_b;
-        case SDL_SCANCODE_C: return RETROK_c;
-        case SDL_SCANCODE_D: return RETROK_d;
-        case SDL_SCANCODE_E: return RETROK_e;
-        case SDL_SCANCODE_F: return RETROK_f;
-        case SDL_SCANCODE_G: return RETROK_g;
-        case SDL_SCANCODE_H: return RETROK_h;
-        case SDL_SCANCODE_I: return RETROK_i;
-        case SDL_SCANCODE_J: return RETROK_j;
-        case SDL_SCANCODE_K: return RETROK_k;
-        case SDL_SCANCODE_L: return RETROK_l;
-        case SDL_SCANCODE_M: return RETROK_m;
-        case SDL_SCANCODE_N: return RETROK_n;
-        case SDL_SCANCODE_O: return RETROK_o;
-        case SDL_SCANCODE_P: return RETROK_p;
-        case SDL_SCANCODE_Q: return RETROK_q;
-        case SDL_SCANCODE_R: return RETROK_r;
-        case SDL_SCANCODE_S: return RETROK_s;
-        case SDL_SCANCODE_T: return RETROK_t;
-        case SDL_SCANCODE_U: return RETROK_u;
-        case SDL_SCANCODE_V: return RETROK_v;
-        case SDL_SCANCODE_W: return RETROK_w;
-        case SDL_SCANCODE_X: return RETROK_x;
-        case SDL_SCANCODE_Y: return RETROK_y;
-        case SDL_SCANCODE_Z: return RETROK_z;
-        case SDL_SCANCODE_DELETE: return RETROK_DELETE;
-        case SDL_SCANCODE_KP_0: return RETROK_KP0;
-        case SDL_SCANCODE_KP_1: return RETROK_KP1;
-        case SDL_SCANCODE_KP_2: return RETROK_KP2;
-        case SDL_SCANCODE_KP_3: return RETROK_KP3;
-        case SDL_SCANCODE_KP_4: return RETROK_KP4;
-        case SDL_SCANCODE_KP_5: return RETROK_KP5;
-        case SDL_SCANCODE_KP_6: return RETROK_KP6;
-        case SDL_SCANCODE_KP_7: return RETROK_KP7;
-        case SDL_SCANCODE_KP_8: return RETROK_KP8;
-        case SDL_SCANCODE_KP_9: return RETROK_KP9;
-        case SDL_SCANCODE_KP_PERIOD: return RETROK_KP_PERIOD;
-        case SDL_SCANCODE_KP_DIVIDE: return RETROK_KP_DIVIDE;
-        case SDL_SCANCODE_KP_MULTIPLY: return RETROK_KP_MULTIPLY;
-        case SDL_SCANCODE_KP_MINUS: return RETROK_KP_MINUS;
-        case SDL_SCANCODE_KP_PLUS: return RETROK_KP_PLUS;
-        case SDL_SCANCODE_KP_ENTER: return RETROK_KP_ENTER;
-        case SDL_SCANCODE_KP_EQUALS: return RETROK_KP_EQUALS;
-        case SDL_SCANCODE_UP: return RETROK_UP;
-        case SDL_SCANCODE_DOWN: return RETROK_DOWN;
-        case SDL_SCANCODE_RIGHT: return RETROK_RIGHT;
-        case SDL_SCANCODE_LEFT: return RETROK_LEFT;
-        case SDL_SCANCODE_INSERT: return RETROK_INSERT;
-        case SDL_SCANCODE_HOME: return RETROK_HOME;
-        case SDL_SCANCODE_END: return RETROK_END;
-        case SDL_SCANCODE_PAGEUP: return RETROK_PAGEUP;
-        case SDL_SCANCODE_PAGEDOWN: return RETROK_PAGEDOWN;
-        case SDL_SCANCODE_F1: return RETROK_F1;
-        case SDL_SCANCODE_F2: return RETROK_F2;
-        case SDL_SCANCODE_F3: return RETROK_F3;
-        case SDL_SCANCODE_F4: return RETROK_F4;
-        case SDL_SCANCODE_F5: return RETROK_F5;
-        case SDL_SCANCODE_F6: return RETROK_F6;
-        case SDL_SCANCODE_F7: return RETROK_F7;
-        case SDL_SCANCODE_F8: return RETROK_F8;
-        case SDL_SCANCODE_F9: return RETROK_F9;
-        case SDL_SCANCODE_F10: return RETROK_F10;
-        case SDL_SCANCODE_F11: return RETROK_F11;
-        case SDL_SCANCODE_F12: return RETROK_F12;
-        case SDL_SCANCODE_F13: return RETROK_F13;
-        case SDL_SCANCODE_F14: return RETROK_F14;
-        case SDL_SCANCODE_F15: return RETROK_F15;
-        case SDL_SCANCODE_NUMLOCKCLEAR: return RETROK_NUMLOCK;
-        case SDL_SCANCODE_CAPSLOCK: return RETROK_CAPSLOCK;
-        case SDL_SCANCODE_SCROLLLOCK: return RETROK_SCROLLOCK;
-        case SDL_SCANCODE_RSHIFT: return RETROK_RSHIFT;
-        case SDL_SCANCODE_LSHIFT: return RETROK_LSHIFT;
-        case SDL_SCANCODE_RCTRL: return RETROK_RCTRL;
-        case SDL_SCANCODE_LCTRL: return RETROK_LCTRL;
-        case SDL_SCANCODE_RALT: return RETROK_RALT;
-        case SDL_SCANCODE_LALT: return RETROK_LALT;
-        case SDL_SCANCODE_RGUI: return RETROK_RMETA;
-        case SDL_SCANCODE_LGUI: return RETROK_LMETA;
-        case SDL_SCANCODE_MENU: return RETROK_MENU;
+#define SDL_LIBRETRO_KEYMAP_CASE(retrokey, scancode) \
+    case scancode: return retrokey;
+        SDL_LIBRETRO_KEYMAP(SDL_LIBRETRO_KEYMAP_CASE)
+#undef SDL_LIBRETRO_KEYMAP_CASE
         default: return RETROK_UNKNOWN;
     }
 }
@@ -338,8 +252,8 @@ static void SDL_Libretro_InputPoll(void) {
     SDL_Libretro* lr = SDL_Libretro_active;
     if (!lr) return;
 
-    // Mouse Position
-    SDL_GetMouseState(&lr->core.inputMouseX, &lr->core.inputMouseY);
+    // Mouse Position and Buttons, snapshotted once so every query this frame agrees.
+    lr->core.inputMouseButtons = SDL_GetMouseState(&lr->core.inputMouseX, &lr->core.inputMouseY);
 
     // Relative Mouse Motion Accumulator; whole pixels are reported this frame
     // and the sub-pixel remainder carries over so slow motion isn't lost.
@@ -351,6 +265,20 @@ static void SDL_Libretro_InputPoll(void) {
     // Mouse Wheel Accumulator
     lr->core.inputWheelX = lr->core.inputWheelAccumX;
     lr->core.inputWheelY = lr->core.inputWheelAccumY;
+    lr->core.inputWheelAccumX = 0.0f;
+    lr->core.inputWheelAccumY = 0.0f;
+}
+
+/**
+ * @internal
+ * Drop the mouse motion and wheel deltas that haven't been polled yet.
+ *
+ * Events keep accumulating while the core isn't running (paused, in a menu, or
+ * between games), and would otherwise all land on the first frame it polls.
+ */
+static void SDL_Libretro_ResetMouseAccumulators(SDL_Libretro* lr) {
+    lr->core.inputMotionAccumX = 0.0f;
+    lr->core.inputMotionAccumY = 0.0f;
     lr->core.inputWheelAccumX = 0.0f;
     lr->core.inputWheelAccumY = 0.0f;
 }
@@ -489,6 +417,8 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
                 SDL_Gamepad* gp = lr->gamepads[port];
                 if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT ||
                     index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+                    // Only the X and Y axes exist on a stick.
+                    if (id != RETRO_DEVICE_ID_ANALOG_X && id != RETRO_DEVICE_ID_ANALOG_Y) return 0;
                     SDL_GamepadAxis axis = SDL_GAMEPAD_AXIS_INVALID;
                     if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
                         axis = (id == RETRO_DEVICE_ID_ANALOG_X) ? SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_LEFTY;
@@ -528,26 +458,16 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
                     return (int16_t)SDL_clamp(lr->core.inputMotionX, -32768.0f, 32767.0f);
                 case RETRO_DEVICE_ID_MOUSE_Y:
                     return (int16_t)SDL_clamp(lr->core.inputMotionY, -32768.0f, 32767.0f);
-                case RETRO_DEVICE_ID_MOUSE_LEFT: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_LMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_RIGHT: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_RMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_MIDDLE: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_MMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_BUTTON_4: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X1MASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_MOUSE_BUTTON_5: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X2MASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_MOUSE_LEFT:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_LMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_RIGHT:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_RMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_MIDDLE:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_MMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_BUTTON_4:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X1MASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_MOUSE_BUTTON_5:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X2MASK) ? 1 : 0;
                 case RETRO_DEVICE_ID_MOUSE_WHEELUP:
                     return lr->core.inputWheelY > 0.0f ? 1 : 0;
                 case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
@@ -575,10 +495,11 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
                     return y;
                 }
                 case RETRO_DEVICE_ID_POINTER_PRESSED:
-                case RETRO_DEVICE_ID_POINTER_COUNT: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_LMASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_POINTER_COUNT:
+                    // A press only counts inside the game screen, so clicking
+                    // the letterbox bars isn't a touch at the clamped edge.
+                    if (!(lr->core.inputMouseButtons & SDL_BUTTON_LMASK)) return 0;
+                    return SDL_Libretro_PointerCoords(lr, NULL, NULL) ? 1 : 0;
                 case RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN:
                     return SDL_Libretro_PointerCoords(lr, NULL, NULL) ? 0 : 1;
             }
@@ -588,48 +509,43 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
         case RETRO_DEVICE_LIGHTGUN: {
             if (port != lr->mousePort) return 0;
             switch (id) {
-                // Aim maps through the render rect + rotation, like the pointer.
-                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X:
-                case RETRO_DEVICE_ID_LIGHTGUN_X: {
+                // Aim maps through the render rect + rotation, like the pointer,
+                // except that out-of-bounds is reported as -0x8000.
+                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: {
                     int16_t x = 0;
-                    SDL_Libretro_PointerCoords(lr, &x, NULL);
-                    return x;
+                    return SDL_Libretro_PointerCoords(lr, &x, NULL) ? x : -0x8000;
                 }
-                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y:
-                case RETRO_DEVICE_ID_LIGHTGUN_Y: {
+                case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: {
                     int16_t y = 0;
-                    SDL_Libretro_PointerCoords(lr, NULL, &y);
-                    return y;
+                    return SDL_Libretro_PointerCoords(lr, NULL, &y) ? y : -0x8000;
                 }
+
+                // The deprecated ids are relative, like the mouse.
+                case RETRO_DEVICE_ID_LIGHTGUN_X:
+                    return (int16_t)SDL_clamp(lr->core.inputMotionX, -32768.0f, 32767.0f);
+                case RETRO_DEVICE_ID_LIGHTGUN_Y:
+                    return (int16_t)SDL_clamp(lr->core.inputMotionY, -32768.0f, 32767.0f);
                 case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN:
                     return SDL_Libretro_PointerCoords(lr, NULL, NULL) ? 0 : 1;
 
                 // Buttons: mouse buttons drive trigger/reload/aux; keyboard maps
                 // start/select and the d-pad.
-                case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_LMASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_LMASK) ? 1 : 0;
                 case RETRO_DEVICE_ID_LIGHTGUN_RELOAD: {
                     // Reload is conventionally an offscreen trigger pull, and is
                     // also exposed on the right mouse button.
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
+                    SDL_MouseButtonFlags state = lr->core.inputMouseButtons;
                     if (state & SDL_BUTTON_RMASK) return 1;
                     if ((state & SDL_BUTTON_LMASK) && !SDL_Libretro_PointerCoords(lr, NULL, NULL)) return 1;
                     return 0;
                 }
-                case RETRO_DEVICE_ID_LIGHTGUN_AUX_A: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_MMASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_LIGHTGUN_AUX_B: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X1MASK) ? 1 : 0;
-                }
-                case RETRO_DEVICE_ID_LIGHTGUN_AUX_C: {
-                    Uint32 state = SDL_GetMouseState(NULL, NULL);
-                    return (state & SDL_BUTTON_X2MASK) ? 1 : 0;
-                }
+                case RETRO_DEVICE_ID_LIGHTGUN_AUX_A:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_MMASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_LIGHTGUN_AUX_B:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X1MASK) ? 1 : 0;
+                case RETRO_DEVICE_ID_LIGHTGUN_AUX_C:
+                    return (lr->core.inputMouseButtons & SDL_BUTTON_X2MASK) ? 1 : 0;
                 case RETRO_DEVICE_ID_LIGHTGUN_START:
                     return SDL_Libretro_IsKeyDown(SDL_SCANCODE_RETURN) ? 1 : 0;
                 case RETRO_DEVICE_ID_LIGHTGUN_SELECT:
@@ -652,11 +568,66 @@ static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned 
 }
 
 /**
+ * @internal
+ * Open a gamepad and give it the first free port.
+ *
+ * Does nothing when the gamepad already has a port, so a repeated
+ * SDL_EVENT_GAMEPAD_ADDED doesn't take a second one.
+ */
+static void SDL_Libretro_AddGamepad(SDL_Libretro* lr, SDL_JoystickID jid) {
+    for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
+        if (lr->gamepads[i] && SDL_GetGamepadID(lr->gamepads[i]) == jid) return;
+    }
+
+    SDL_Gamepad* gp = SDL_OpenGamepad(jid);
+    if (!gp) return;
+
+    unsigned i = 0;
+    for (; i < SDL_LIBRETRO_MAX_USERS; i++) {
+        if (!lr->gamepads[i]) {
+            lr->gamepads[i] = gp;
+            const char* name = SDL_GetGamepadName(gp);
+            if (i + 1 > lr->gamepadCount) lr->gamepadCount = i + 1;
+            SDL_Log("[SDL_Libretro] Gamepad added: #%u %s", i + 1, name ? name : "");
+            break;
+        }
+    }
+
+    // Every port is taken, so don't keep the gamepad open.
+    if (i == SDL_LIBRETRO_MAX_USERS) {
+        const char* name = SDL_GetGamepadName(gp);
+        SDL_Log("[SDL_Libretro] Gamepad ignored, no free port: %s", name ? name : "");
+        SDL_CloseGamepad(gp);
+    }
+}
+
+/**
+ * @internal
+ * Open the gamepads that are already connected.
+ *
+ * Their SDL_EVENT_GAMEPAD_ADDED may be gone by the time the context exists, or
+ * never be forwarded to SDL_Libretro_HandleEvent(). Does nothing when the
+ * gamepad subsystem isn't initialized.
+ */
+static void SDL_Libretro_ScanGamepads(SDL_Libretro* lr) {
+    if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return;
+
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    if (!ids) return;
+    for (int i = 0; i < count; i++) {
+        SDL_Libretro_AddGamepad(lr, ids[i]);
+    }
+    SDL_free(ids);
+}
+
+/**
  * Call this function within the SDL_PollEvent() loop to ensure libretro knows of important events.
  *
- * Tracks the mouse, opens and closes gamepads as they're connected,
- * forwards keyboard events to cores that listen for them, and rebuilds the
- * frame texture when the render device is reset.
+ * Tracks the mouse, opens and closes gamepads as they're connected, and
+ * forwards keyboard events to cores that listen for them. Gamepads that were
+ * already connected when the context was created are opened by
+ * SDL_Libretro_Create(), as long as SDL_INIT_GAMEPAD was initialized first.
  *
  * @param lr the libretro context.
  * @param event the event to handle.
@@ -668,8 +639,10 @@ void SDL_Libretro_HandleEvent(SDL_Libretro* lr, const SDL_Event* event) {
         case SDL_EVENT_MOUSE_WHEEL: {
             // Accumulate wheel deltas; SDL_Libretro_InputPoll() snapshots and
             // clears them so each is reported for one frame.
-            lr->core.inputWheelAccumX += event->wheel.x;
-            lr->core.inputWheelAccumY += event->wheel.y;
+            // A flipped wheel ("natural" scrolling) reports both axes inverted.
+            float flip = (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -1.0f : 1.0f;
+            lr->core.inputWheelAccumX += event->wheel.x * flip;
+            lr->core.inputWheelAccumY += event->wheel.y * flip;
             break;
         }
         case SDL_EVENT_MOUSE_MOTION: {
@@ -680,27 +653,7 @@ void SDL_Libretro_HandleEvent(SDL_Libretro* lr, const SDL_Event* event) {
             break;
         }
         case SDL_EVENT_GAMEPAD_ADDED: {
-            SDL_JoystickID jid = event->gdevice.which;
-            SDL_Gamepad* gp = SDL_OpenGamepad(jid);
-            if (gp) {
-                unsigned i = 0;
-                for (; i < SDL_LIBRETRO_MAX_USERS; i++) {
-                    if (!lr->gamepads[i]) {
-                        lr->gamepads[i] = gp;
-                        const char* name = SDL_GetGamepadName(gp);
-                        if (i + 1 > lr->gamepadCount) lr->gamepadCount = i + 1;
-                        SDL_Log("[SDL_Libretro] Gamepad added: #%u %s", i + 1, name ? name : "");
-                        break;
-                    }
-                }
-
-                // Every port is taken, so don't keep the gamepad open.
-                if (i == SDL_LIBRETRO_MAX_USERS) {
-                    const char* name = SDL_GetGamepadName(gp);
-                    SDL_Log("[SDL_Libretro] Gamepad ignored, no free port: %s", name ? name : "");
-                    SDL_CloseGamepad(gp);
-                }
-            }
+            SDL_Libretro_AddGamepad(lr, event->gdevice.which);
             break;
         }
         case SDL_EVENT_GAMEPAD_REMOVED: {

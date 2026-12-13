@@ -8,7 +8,7 @@ SDL_libretro reports what happens through the SDL event queue, as `SDL_UserEvent
 - `SDL_EVENT_LIBRETRO_SHUTDOWN`: The core requested shutdown, mirroring `SDL_Libretro_ShouldQuit()`.
 - `SDL_EVENT_LIBRETRO_GEOMETRY_CHANGED`: The video size, aspect ratio, or timing changed mid-game; query `SDL_Libretro_GetSize()` and friends for the new values.
 - `SDL_EVENT_LIBRETRO_OPTIONS_CHANGED`: The core options, their values, or their visibility changed; bursts coalesce into one queued event.
-- `SDL_EVENT_LIBRETRO_MESSAGE`: The core queued an on-screen message; `data2` is the text, valid while the message is queued; the event is withdrawn if the message expires first.
+- `SDL_EVENT_LIBRETRO_MESSAGE`: The core queued an on-screen message; `data2` is the text, valid while the message is queued; the event is withdrawn once `SDL_Libretro_Update()`, `SDL_Libretro_GetMessageCount()` or a later message finds the message expired.
 - `SDL_EVENT_LIBRETRO_MENU_OPENED` / `SDL_EVENT_LIBRETRO_MENU_CLOSED`: The menu became visible (the game pauses) or was dismissed (the game resumes). `data2` is the `SDL_LibretroMenu*`.
 
 ```c
@@ -25,6 +25,8 @@ while (SDL_PollEvent(&event)) {
 ```
 
 An environment command's `data2` pointer is only valid while the core waits inside the environment call, which has already returned by the time the event is polled. To *implement* an environment command, handle the event from an [`SDL_AddEventWatch()`](https://wiki.libsdl.org/SDL3/SDL_AddEventWatch) callback instead — watches run synchronously while the core waits. Set `event->user.code` to a non-zero value there to tell the core the command succeeded; a claimed command is consumed by the watch and doesn't also reach the event queue, while earlier unclaimed copies of the same command stay queued. An [`SDL_SetEventFilter()`](https://wiki.libsdl.org/SDL3/SDL_SetEventFilter) filter can claim a command the same way, and may return `false` to drop the event.
+
+A command nothing claims reports failure to the core, and logs a warning the first time it goes unclaimed after a core loads (never for `RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS`, which most cores send).
 
 ```c
 static bool SDLCALL MyEventWatch(void* userdata, SDL_Event* event) {

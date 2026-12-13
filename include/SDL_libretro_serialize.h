@@ -979,12 +979,31 @@ static void SDL_Libretro_MarkSRAMSaved(SDL_Libretro* lr) {
 
 /**
  * @internal
+ * SDL_Libretro_GetSavePath() for a save file that's about to be read.
+ *
+ * Content out of an archive used to be named after the file inside it. When
+ * there's no save under the archive's name but one under the inner file's,
+ * that older path is returned, so saves made before the rename still load.
+ */
+static size_t SDL_Libretro_GetSaveLoadPath(const SDL_Libretro* lr, const char* extension, char* dst, size_t dstSize) {
+    size_t length = SDL_Libretro_GetSavePath(lr, extension, dst, dstSize);
+    char name[SDL_LIBRETRO_MAX_PATH];
+    char legacy[SDL_LIBRETRO_MAX_PATH];
+    if (length == 0 || SDL_GetPathInfo(dst, NULL) || SDL_Libretro_GetFileName(name, sizeof(name), lr->core.contentPath, false) == 0) {
+        return length;
+    }
+    SDL_snprintf(legacy, sizeof(legacy), "%s%s%s%s", lr->saveDirectory, lr->saveDirectory[0] != '\0' ? "/" : "", name, extension);
+    return SDL_GetPathInfo(legacy, NULL) ? SDL_strlcpy(dst, legacy, dstSize) : length;
+}
+
+/**
+ * @internal
  * Load the game's SRAM file, if SRAM auto-save is on and there is one.
  */
 static void SDL_Libretro_AutoLoadSRAM(SDL_Libretro* lr) {
     char path[SDL_LIBRETRO_MAX_PATH];
     if (!lr->sramAutoSave) return;
-    if (SDL_Libretro_GetSavePath(lr, ".srm", path, sizeof(path)) != 0 && SDL_GetPathInfo(path, NULL) && !SDL_Libretro_LoadSRAM(lr, path)) {
+    if (SDL_Libretro_GetSaveLoadPath(lr, ".srm", path, sizeof(path)) != 0 && SDL_GetPathInfo(path, NULL) && !SDL_Libretro_LoadSRAM(lr, path)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to load SRAM: %s", SDL_GetError());
     }
     SDL_Libretro_MarkSRAMSaved(lr);
@@ -1510,6 +1529,9 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
             SDL_free(nref);
             SDL_free(nscr);
             SDL_free(nenc);
+            // Turn rewind off rather than retry the allocation on every capture.
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to resize rewind buffers to %zu byte states, disabling rewind", curSize);
+            SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
             return;
         }
         SDL_free(lr->rewindReference);
