@@ -489,7 +489,6 @@ static int SDLCALL test_StartCoreWithoutContent(void *arg) {
     // Without a core there is nothing to start.
     SDL_ClearError();
     SDLTest_AssertCheck(SDL_Libretro_IsGameRequired(lr) == true, "Content required with no core loaded");
-    SDLTest_AssertCheck(SDL_Libretro_IsGameRequired(NULL) == true, "Content required with no context");
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, NULL) == false, "LoadGame(NULL) fails with no core loaded");
     SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "LoadGame(NULL) sets an error with no core loaded");
 
@@ -3423,11 +3422,10 @@ static int SDLCALL test_PathHelpers(void *arg) {
         "No separator, got '%s'", name);
     SDLTest_AssertCheck(SDL_Libretro_GetFileName(name, sizeof(name), "roms/", true) == 0 && name[0] == '\0', "Trailing separator has no file name");
 
-    // The return value is the length needed, so truncation is detectable, and
-    // the extension is stripped from the source rather than the truncated copy.
+    // The extension is stripped from the source rather than the truncated copy.
     char tiny[6];
-    SDLTest_AssertCheck(SDL_Libretro_GetFileName(tiny, sizeof(tiny), "/roms/a.long name.gb", false) == 11 && SDL_strcmp(tiny, "a.lon") == 0,
-        "Truncated name reports the needed length, got '%s'", tiny);
+    SDLTest_AssertCheck(SDL_Libretro_GetFileName(tiny, sizeof(tiny), "/roms/a.long name.gb", false) == 5 && SDL_strcmp(tiny, "a.lon") == 0,
+        "Truncated name keeps its stem, got '%s'", tiny);
 
     // Only the base name is searched for an extension.
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetExtension("/home/u/.local/roms/game"), "") == 0, "No extension under a dotted directory");

@@ -168,16 +168,12 @@ void SDL_Libretro_Destroy(SDL_Libretro* lr) {
 /**
  * Retrieve the core path based on its core name from the library.
  *
- * The name is compared as-is, so names containing a dot or a separator
- * ("MAME 2003 (0.78)") are found too. A NULL return means the caller should
- * treat `coreName` as a path.
- *
  * @param lr the libretro context.
  * @param coreName the name of the core to retrieve the path for.
- * @returns the path to the core, or NULL if no core in the library has that name. When several cores share a name, the first in sorted order wins.
+ * @returns the path to the core, or NULL if it wasn't found or the coreName is a path (it contains a separator). When several cores share a name, the first in sorted order wins.
  */
 static const char* SDL_Libretro_GetCorePathFromName(const SDL_Libretro* lr, const char* coreName) {
-    if (!lr || !coreName || !lr->coreLibrary) {
+    if (!lr || !coreName || !lr->coreLibrary || SDL_Libretro_GetBaseName(coreName) != coreName) {
         return NULL;
     }
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
@@ -196,7 +192,7 @@ static const char* SDL_Libretro_GetCorePathFromName(const SDL_Libretro* lr, cons
  * thread.
  *
  * @param lr the libretro context.
- * @param core Either the path to the core to load, or a name of the core within the core directory. A name in the core library is tried first.
+ * @param core Either the path to the core to load, or a name of the core within the core directory.
  * @returns true when the core was loaded and initialized, false on invalid arguments, when another context already has a core loaded, or when the core fails to load; call SDL_GetError() for more information.
  *
  * @see SDL_Libretro_Create()
@@ -224,7 +220,7 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to create system directory '%s': %s", lr->systemDirectory, SDL_GetError());
     }
 
-    // See if it names a core in the loaded coreLibrary; otherwise it's a path.
+    // If the corePath is just a name, see if it lives in the loaded coreLibrary.
     const char* path = SDL_Libretro_GetCorePathFromName(lr, core);
     if (path) {
         core = path;
@@ -391,7 +387,7 @@ static const char* SDL_Libretro_GetBaseName(const char* path) {
  * @param dstSize the size of `dst` in bytes.
  * @param path the source path, may be NULL.
  * @param withExtension if true, keep the file extension; if false, strip it.
- * @returns the length of the file name, excluding the null terminator (0 on invalid arguments). Like SDL_strlcpy(), this is the length needed, so a return value >= `dstSize` means `dst` was truncated.
+ * @returns the length of the resulting string in `dst`, excluding the null terminator (0 on invalid arguments). Truncation is not reported.
  */
 size_t SDL_Libretro_GetFileName(char* dst, size_t dstSize, const char* path, bool withExtension) {
     if (!dst || dstSize == 0) return 0;
@@ -408,9 +404,9 @@ size_t SDL_Libretro_GetFileName(char* dst, size_t dstSize, const char* path, boo
         if (dot) len = (size_t)(dot - base);
     }
 
-    size_t copy = len < dstSize ? len : dstSize - 1;
-    SDL_memcpy(dst, base, copy);
-    dst[copy] = '\0';
+    if (len >= dstSize) len = dstSize - 1;
+    SDL_memcpy(dst, base, len);
+    dst[len] = '\0';
 
     return len;
 }
@@ -1508,12 +1504,12 @@ bool SDL_Libretro_IsGameReady(const SDL_Libretro* lr) {
  * supports_no_game flag in its .info file.
  *
  * @param lr the libretro context.
- * @returns false when the loaded core can start without content, true otherwise (including when no core is loaded or lr is NULL).
+ * @returns false when the loaded core can start without content, true otherwise (including when no core is loaded); false when lr is NULL.
  *
  * @see SDL_Libretro_LoadGame()
  */
 bool SDL_Libretro_IsGameRequired(const SDL_Libretro* lr) {
-    return !lr || !lr->core.supportNoGame;
+    return lr && !lr->core.supportNoGame;
 }
 
 /**
