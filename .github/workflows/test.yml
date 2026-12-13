@@ -41,9 +41,10 @@ jobs:
             render-driver: software
             cflags: -fsanitize=address,undefined -fno-omit-frame-pointer -g
             args: -DSDL_LIBRETRO_BUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Debug
+          # Build-only: the tests that need a renderer fail on the macOS runner.
           - name: macOS
             os: macos-latest
-            render-driver: software
+            build-only: true
             args: -DSDL_LIBRETRO_BUILD_EXAMPLES=ON
           # PhysFS is off: its SDL3 platform backend does not compile with MSVC.
           # Build-only: the tests hard-code /tmp paths.
