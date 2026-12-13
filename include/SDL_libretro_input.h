@@ -76,11 +76,13 @@ static bool SDL_Libretro_AnalogToDigitalPressed(const SDL_Libretro* lr, unsigned
  * RETROK_* names a key by its unshifted US symbol, so the shifted symbols
  * (RETROK_EXCLAIM, RETROK_HASH, RETROK_PLUS...) have no key of their own and
  * are left out: they always read as not pressed, and reach the core as the
- * character of the keyboard callback instead.
+ * character of the keyboard callback instead. The Windows/Command keys are
+ * RETROK_LSUPER/RSUPER, as in RetroArch, so RETROK_LMETA/RMETA have no key.
  */
 #define SDL_LIBRETRO_KEYMAP(X)                        \
     X(RETROK_BACKSPACE, SDL_SCANCODE_BACKSPACE)       \
     X(RETROK_TAB, SDL_SCANCODE_TAB)                   \
+    X(RETROK_CLEAR, SDL_SCANCODE_CLEAR)               \
     X(RETROK_PAUSE, SDL_SCANCODE_PAUSE)               \
     X(RETROK_RETURN, SDL_SCANCODE_RETURN)             \
     X(RETROK_ESCAPE, SDL_SCANCODE_ESCAPE)             \
@@ -183,13 +185,15 @@ static bool SDL_Libretro_AnalogToDigitalPressed(const SDL_Libretro* lr, unsigned
     X(RETROK_LCTRL, SDL_SCANCODE_LCTRL)               \
     X(RETROK_RALT, SDL_SCANCODE_RALT)                 \
     X(RETROK_LALT, SDL_SCANCODE_LALT)                 \
-    X(RETROK_RMETA, SDL_SCANCODE_RGUI)                \
-    X(RETROK_LMETA, SDL_SCANCODE_LGUI)                \
+    X(RETROK_LSUPER, SDL_SCANCODE_LGUI)               \
+    X(RETROK_RSUPER, SDL_SCANCODE_RGUI)               \
     X(RETROK_MODE, SDL_SCANCODE_MODE)                 \
     X(RETROK_HELP, SDL_SCANCODE_HELP)                 \
     X(RETROK_PRINT, SDL_SCANCODE_PRINTSCREEN)         \
     X(RETROK_SYSREQ, SDL_SCANCODE_SYSREQ)             \
-    X(RETROK_MENU, SDL_SCANCODE_MENU)                 \
+    X(RETROK_MENU, SDL_SCANCODE_APPLICATION)          \
+    X(RETROK_POWER, SDL_SCANCODE_POWER)               \
+    X(RETROK_UNDO, SDL_SCANCODE_UNDO)                 \
     X(RETROK_OEM_102, SDL_SCANCODE_NONUSBACKSLASH)
 
 /**
@@ -206,10 +210,6 @@ static SDL_Scancode SDL_Libretro_RetroKeyToScancode(unsigned key) {
     case retrokey: return scancode;
         SDL_LIBRETRO_KEYMAP(SDL_LIBRETRO_KEYMAP_CASE)
 #undef SDL_LIBRETRO_KEYMAP_CASE
-        // The Super keys are the same physical keys as Meta, which is what
-        // SDL_Libretro_ScancodeToRetroKey() reports them as.
-        case RETROK_RSUPER: return SDL_SCANCODE_RGUI;
-        case RETROK_LSUPER: return SDL_SCANCODE_LGUI;
         default: return SDL_SCANCODE_UNKNOWN;
     }
 }
