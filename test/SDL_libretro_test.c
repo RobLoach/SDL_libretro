@@ -6466,6 +6466,8 @@ static int SDLCALL test_Menu(void *arg) {
             navigationShown |= SDL_strcmp(topData->messages[i].text, "The menu uses that key to navigate") == 0;
         }
         SDLTest_AssertCheck(navigationShown, "The menu says why the key was refused");
+        SDLTest_AssertCheck(SDL_Libretro_SetMenuHotkey(menu, SDL_LIBRETRO_MENU_HOTKEY_MENU, SDLK_LSHIFT) == false,
+            "SetMenuHotkey refuses a navigation key for the Menu hotkey");
         menu->hotkeys[SDL_LIBRETRO_MENU_HOTKEY_FAST_FORWARD].rune = NK_CONSOLE_KEY_ENTER;
         SDL_Libretro_MenuHotkeyKeyChanged(NULL, &menu->hotkeys[SDL_LIBRETRO_MENU_HOTKEY_FAST_FORWARD]);
         SDLTest_AssertCheck(SDL_Libretro_GetMenuHotkey(menu, SDL_LIBRETRO_MENU_HOTKEY_FAST_FORWARD) == SDLK_RETURN,
@@ -6629,13 +6631,15 @@ static int SDLCALL test_Menu(void *arg) {
                     "The hotkey reports '%s', got '%s'", expected, shown != NULL ? shown : "(none)");
             }
         }
-        event.key.key = SDLK_F12;
-        SDL_Libretro_HandleMenuEvent(menu, &event);
+        SDL_Libretro_MenuScreenshotClicked(menu, NULL);
+        SDL_Libretro_MenuScreenshotClicked(menu, (void*)"/tmp/sdl_libretro_test_hotkeys/explicit.png");
+        SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/sdl_libretro_test_hotkeys/explicit.png", NULL) == true, "The Screenshot entry still saves to a given path");
+        SDL_RemovePath("/tmp/sdl_libretro_test_hotkeys/explicit.png");
         int shotCount = 0;
         char** shots = SDL_GlobDirectory("/tmp/sdl_libretro_test_hotkeys", "*.png", 0, &shotCount);
-        SDLTest_AssertCheck(shotCount == 2, "Two Screenshot hotkey presses write two files, got %d", shotCount);
+        SDLTest_AssertCheck(shotCount == 2, "The Screenshot hotkey and menu entry write two files, got %d", shotCount);
         SDLTest_AssertCheck(shotCount > 0 && SDL_strncmp(shots[0], lr->core.contentName, SDL_strlen(lr->core.contentName)) == 0,
-            "Hotkey screenshots are named after the content: %s", shotCount > 0 ? shots[0] : "(none)");
+            "Screenshots are named after the content: %s", shotCount > 0 ? shots[0] : "(none)");
         SDL_free(shots);
         SDL_Libretro_SetMessage(lr, "", 0.0);
         int hotkeyFileCount = 0;
@@ -6878,8 +6882,14 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_Libretro_GetMenuHotkey(menuLoad, SDL_LIBRETRO_MENU_HOTKEY_VOLUME_DOWN) == SDLK_MINUS,
         "Untouched hotkeys keep their defaults");
 
-    // A key listed twice in a hand-edited config stays with the first hotkey.
+    // A hand-edited config can't put the Menu hotkey on a navigation key, and
+    // a key listed twice stays with the first hotkey.
     if (menuLoad != NULL && lrLoad->ini != NULL) {
+        INI_SetString(lrLoad->ini, NULL, "hotkey_menu", "Escape");
+        SDL_Libretro_MenuLoadHotkeys(menuLoad);
+        SDLTest_AssertCheck(SDL_Libretro_GetMenuHotkey(menuLoad, SDL_LIBRETRO_MENU_HOTKEY_MENU) == SDLK_UNKNOWN,
+            "A config can't put the Menu hotkey on a navigation key");
+        INI_SetString(lrLoad->ini, NULL, "hotkey_menu", "F1");
         INI_SetString(lrLoad->ini, NULL, "hotkey_quit", "F1");
         INI_SetString(lrLoad->ini, NULL, "hotkey_fullscreen", "F4");
         INI_SetString(lrLoad->ini, NULL, "hotkey_mute_gamepad", "guide");
