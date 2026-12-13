@@ -1340,6 +1340,11 @@ static size_t rewind_stub_size(void) {
     return g_rewindStubReady ? sizeof(g_rewindState) : 0;
 }
 
+static size_t rewind_stub_grown_size(void) {
+    // Like RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE cores, a size that changed.
+    return sizeof(g_rewindState) + 8;
+}
+
 static bool rewind_stub_serialize(void* data, size_t size) {
     if (size < sizeof(g_rewindState)) return false;
     SDL_memcpy(data, g_rewindState, sizeof(g_rewindState));
@@ -1437,6 +1442,24 @@ static int SDLCALL test_RewindBuffer(void *arg) {
     SDLTest_AssertCheck(lr->core.speed == -1.0f, "Negative speed accepted with a rewind buffer");
     SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
     SDLTest_AssertCheck(lr->core.speed == 1.0f, "Disabling rewind mid-rewind resumes normal speed");
+
+    // A serialize size change whose reallocation fails turns rewind off,
+    // rather than retrying the allocation on every capture.
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true, "Enable rewind before a size change");
+    lr->core.symbols.retro_serialize_size = rewind_stub_grown_size;
+    test_FailNthAllocation(1);
+    SDL_Libretro_RewindCapture(lr);
+    test_RestoreAllocations();
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindEnabled(lr) == false && lr->rewindReference == NULL, "A failed resize disables rewind");
+    lr->core.symbols.retro_serialize_size = rewind_stub_size;
+
+    // A size change that can be allocated resizes the buffer and keeps recording.
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true, "Rewind enables again after a failed resize");
+    lr->core.symbols.retro_serialize_size = rewind_stub_grown_size;
+    SDL_Libretro_RewindCapture(lr);
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindEnabled(lr) == true && lr->rewindSlotSize == sizeof(g_rewindState) + 8, "A resize that succeeds keeps rewind enabled");
+    lr->core.symbols.retro_serialize_size = rewind_stub_size;
+    SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
 
     // A core with no state size yet keeps rewind enabled, and gets its buffer
     // on the first capture once it reports one.
