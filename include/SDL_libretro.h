@@ -972,6 +972,7 @@ struct SDL_Libretro {
     unsigned gamepadCount;
 
     SDL_LibretroCoreData core; /**< The loaded core state. */
+    unsigned optionsRevision; /**< Bumped on every option change (value, visibility, or set), so internal observers such as the menu can detect changes without consuming the flag behind SDL_Libretro_AreOptionsDirty(). */
     unsigned coreGeneration; /**< Bumped each time the core unloads or replaces its option set, freeing its options, descriptors, or other core-owned strings, so anything borrowing them can tell even a reload of the same core apart. */
 
     // Configuration
