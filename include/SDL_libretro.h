@@ -891,9 +891,7 @@ typedef struct SDL_LibretroCoreData {
     unsigned perfCounterCount;
     retro_perf_tick_t gameTimeNSEC;
 
-    // Unhandled environment commands
-    unsigned unhandledEnv[32]; /**< Environment commands already warned about as unhandled, so each is only logged once per core load. */
-    unsigned unhandledEnvCount;
+    Uint32 unhandledEnvWarned[0x400 / 32]; /**< One bit per environment command number already warned about as unhandled. */
 } SDL_LibretroCoreData;
 
 /**

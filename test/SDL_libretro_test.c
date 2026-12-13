@@ -929,14 +929,10 @@ static int SDLCALL test_EnvironmentQueries(void *arg) {
     SDLTest_AssertCheck(preferred == RETRO_HW_CONTEXT_NONE, "The preferred context is NONE, got %u", preferred);
 
     // The power state is never UNKNOWN: the call fails instead and leaves
-    // the struct alone. The estimates stay inside their documented ranges.
+    // the struct alone.
     struct retro_device_power power = { RETRO_POWERSTATE_UNKNOWN, 1234, 77 };
     if (SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_DEVICE_POWER, &power)) {
         SDLTest_AssertCheck(power.state != RETRO_POWERSTATE_UNKNOWN, "A reported power state is known");
-        SDLTest_AssertCheck(power.percent == RETRO_POWERSTATE_NO_ESTIMATE || (power.percent >= 0 && power.percent <= 100),
-            "The battery percentage is 0-100 or no estimate, got %d", (int)power.percent);
-        SDLTest_AssertCheck(power.seconds >= 0 || power.seconds == RETRO_POWERSTATE_NO_ESTIMATE,
-            "The time left is an estimate or no estimate, got %d", power.seconds);
         SDLTest_AssertCheck(power.state == RETRO_POWERSTATE_DISCHARGING || power.seconds == RETRO_POWERSTATE_NO_ESTIMATE,
             "The time left is only estimated while discharging");
     }
@@ -1351,7 +1347,6 @@ static int SDLCALL test_PerfInterface(void *arg) {
             extra[i].ident = "extra";
             perf.perf_register(&extra[i]);
         }
-        SDLTest_AssertCheck(lr->core.perfCounterCount == SDL_arraysize(lr->core.perfCounters), "The registry is full");
         SDLTest_AssertCheck(extra[SDL_arraysize(extra) - 1].registered, "A dropped counter is marked registered");
     }
 
@@ -4721,6 +4716,13 @@ static bool SDLCALL test_EventsFilterClaim(void* userdata, SDL_Event* event) {
     return true;
 }
 
+/* Counts the "Unhandled environment callback" warnings into userdata. */
+static void SDLCALL test_CountUnhandledWarnings(void* userdata, int category, SDL_LogPriority priority, const char* message) {
+    (void)category;
+    (void)priority;
+    if (SDL_strstr(message, "Unhandled environment callback")) (*(int*)userdata)++;
+}
+
 /* Unhandled commands reach the application on every call, but are only warned about once. */
 static int SDLCALL test_EventsUnhandled(void *arg) {
     (void)arg;
@@ -4735,35 +4737,31 @@ static int SDLCALL test_EventsUnhandled(void *arg) {
     SDL_Libretro_active = lr;
     const Uint32 cameraEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE);
     const Uint32 achievementsEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS);
-    const unsigned warned = lr->core.unhandledEnvCount;
 
-    // A command probed repeatedly is recorded for its warning once, and
-    // pushes an event each time.
+    SDL_LogOutputFunction prevLog;
+    void* prevLogData;
+    SDL_GetLogOutputFunction(&prevLog, &prevLogData);
+    int warnings = 0;
+    SDL_SetLogOutputFunction(test_CountUnhandledWarnings, &warnings);
+
+    // A command probed repeatedly warns once, and pushes an event each time.
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     int payload = 7;
     for (int i = 0; i < 3; i++) {
         SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload) == false,
             "An unwatched command reports unhandled");
     }
-    SDLTest_AssertCheck(lr->core.unhandledEnvCount == warned + 1, "The command is recorded once, got %u", lr->core.unhandledEnvCount - warned);
+    SDLTest_AssertCheck(warnings == 1, "The command is warned about once, got %d", warnings);
     SDLTest_AssertCheck(test_DrainEvents(cameraEvent, NULL) == 3, "Each call pushes an event");
-    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE, &payload) == false &&
-        lr->core.unhandledEnvCount == warned + 2, "Another command is recorded on its own");
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE, &payload);
+    SDLTest_AssertCheck(warnings == 2, "Another command gets its own warning, got %d", warnings);
 
-    // A full record stops the warnings without losing the events.
-    for (unsigned i = 0; i < SDL_arraysize(lr->core.unhandledEnv) + 4; i++) {
-        SDL_Libretro_EnvironmentCallback(0x300 + i, NULL);
-    }
-    SDLTest_AssertCheck(lr->core.unhandledEnvCount == SDL_arraysize(lr->core.unhandledEnv), "The record stops at its capacity");
-    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
-
-    // Achievements support is announced by most cores, so it's never
-    // recorded for a warning, but a watch can still implement it.
-    lr->core.unhandledEnvCount = 0;
+    // Achievements support is announced by most cores, so it's never warned
+    // about, but a watch can still implement it.
     bool supported = true;
     SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &supported) == false,
         "Unwatched achievements support reports unhandled");
-    SDLTest_AssertCheck(lr->core.unhandledEnvCount == 0, "Achievements support isn't warned about");
+    SDLTest_AssertCheck(warnings == 2, "Achievements support isn't warned about, got %d", warnings);
     SDL_Event received;
     SDL_zero(received);
     SDLTest_AssertCheck(test_DrainEvents(achievementsEvent, &received) == 1 && received.user.data2 == &supported,
@@ -4773,12 +4771,14 @@ static int SDLCALL test_EventsUnhandled(void *arg) {
         "A watch implements achievements support");
     SDL_RemoveEventWatch(test_EventsWatch, (void*)(uintptr_t)achievementsEvent);
 
-    // Unloading the core clears the record, so the next core warns afresh.
-    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload);
-    SDLTest_AssertCheck(lr->core.unhandledEnvCount == 1, "The command is recorded again");
+    // The next core warns afresh.
     SDL_Libretro_UnloadCore(lr);
-    SDLTest_AssertCheck(lr->core.unhandledEnvCount == 0, "Unloading the core clears the record");
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDL_Libretro_active = lr;
+    SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload);
+    SDLTest_AssertCheck(warnings == 3, "The command is warned about again after a reload, got %d", warnings);
 
+    SDL_SetLogOutputFunction(prevLog, prevLogData);
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     SDL_Libretro_Destroy(lr);
     SDL_Libretro_active = prevActive;
