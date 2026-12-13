@@ -172,9 +172,9 @@ static bool SDL_Libretro_RewindDecodeDelta(const unsigned char* delta, size_t de
 
 /**
  * @internal
- * Allocate the rewind buffers for the loaded game's current serialize size.
+ * Allocate the rewind buffers for the loaded game's current serialize size, or resize them when that size changed.
  *
- * A core that reports no state size yet can be retried later. An allocation failure turns rewind off, as SDL_Libretro_RewindCapture() would otherwise retry it on every frame.
+ * Any recorded history is dropped, as it is sized to the old state. A core that reports no state size yet can be retried later. An allocation failure turns rewind off, as SDL_Libretro_RewindCapture() would otherwise retry it on every capture.
  *
  * @returns true on success, false when the core reports no state size or on allocation failure.
  */
@@ -185,15 +185,17 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
         return false;
     }
 
+    // The entry table only depends on the snapshot count, so a resize keeps it.
+    bool resize = (lr->rewindEntries != NULL);
+
     // Cores that flag their state as incomplete warn the frontend not to rely on it for frame-sensitive features (netplay, rerecording).
-    if (lr->core.serializationQuirks & RETRO_SERIALIZATION_QUIRK_INCOMPLETE) {
+    if (!resize && (lr->core.serializationQuirks & RETRO_SERIALIZATION_QUIRK_INCOMPLETE)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core reports incomplete serialization, so rewind may be unreliable");
     }
 
-    // Initialize the rewind slots.
     unsigned char* ref = (unsigned char*)SDL_calloc(1, slotSize);
     unsigned char* scratch = (unsigned char*)SDL_malloc(slotSize);
-    SDL_LibretroRewindDelta* entries = (SDL_LibretroRewindDelta*)SDL_calloc(lr->rewindCapacity, sizeof(*entries));
+    SDL_LibretroRewindDelta* entries = resize ? lr->rewindEntries : (SDL_LibretroRewindDelta*)SDL_calloc(lr->rewindCapacity, sizeof(*entries));
     unsigned char* encScratch = NULL;
     bool ok = (ref && scratch && entries);
 #ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
@@ -205,25 +207,23 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
         SDL_free(ref);
         SDL_free(scratch);
         SDL_free(encScratch);
-        SDL_free(entries);
+        if (!resize) SDL_free(entries);
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to allocate rewind buffers (%u snapshots, %zu byte states), disabling rewind", lr->rewindCapacity, slotSize);
         SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
         SDL_SetError("[SDL_Libretro] Failed to allocate rewind buffers");
         return false;
     }
 
-    // Set the initial state.
+    // Drop the history and swap in the new buffers.
+    SDL_Libretro_ClearRewind(lr);
+    SDL_free(lr->rewindReference);
+    SDL_free(lr->rewindScratch);
+    SDL_free(lr->rewindEncodeScratch);
     lr->rewindReference = ref;
     lr->rewindScratch = scratch;
     lr->rewindEncodeScratch = encScratch; // NULL in full-state mode
     lr->rewindEntries = entries;
     lr->rewindSlotSize = slotSize;
-    lr->rewindBytes = 0;
-    lr->rewindHead = 0;
-    lr->rewindCount = 0;
-    lr->rewindFrameCounter = 0;
-    lr->rewindHasReference = false;
-    lr->rewindActive = false;
     return true;
 }
 
@@ -443,33 +443,7 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
     // silently stops recording.
     size_t curSize = lr->core.symbols.retro_serialize_size();
     if (curSize == 0) return;
-    if (curSize != lr->rewindSlotSize) {
-        unsigned char* nref = (unsigned char*)SDL_calloc(1, curSize);
-        unsigned char* nscr = (unsigned char*)SDL_malloc(curSize);
-        unsigned char* nenc = NULL;
-        bool ok = (nref && nscr);
-#ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
-        nenc = (unsigned char*)SDL_malloc(SDL_Libretro_RewindMaxEncodedSize(curSize));
-        ok = ok && (nenc != NULL);
-#endif
-        if (!ok) {
-            SDL_free(nref);
-            SDL_free(nscr);
-            SDL_free(nenc);
-            // Turn rewind off rather than retry the allocation on every capture.
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to resize rewind buffers to %zu byte states, disabling rewind", curSize);
-            SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
-            return;
-        }
-        SDL_free(lr->rewindReference);
-        SDL_free(lr->rewindScratch);
-        SDL_free(lr->rewindEncodeScratch);
-        lr->rewindReference = nref;
-        lr->rewindScratch = nscr;
-        lr->rewindEncodeScratch = nenc; // NULL in full-state mode
-        lr->rewindSlotSize = curSize;
-        SDL_Libretro_ClearRewind(lr);
-    }
+    if (curSize != lr->rewindSlotSize && !SDL_Libretro_RewindAllocate(lr)) return;
 
     if (!lr->core.symbols.retro_serialize(lr->rewindScratch, lr->rewindSlotSize)) return;
 
