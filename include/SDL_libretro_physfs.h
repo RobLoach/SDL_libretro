@@ -170,8 +170,8 @@ static struct retro_vfs_dir_handle* SDL_Libretro_PhysFS_VFS_Opendir(const char* 
  */
 static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
     if (!lr || lr->physfsMountSource[0] == '\0') return;
-    if (PHYSFS_isInit() && !PHYSFS_unmount(lr->physfsMountSource) && PHYSFS_getLastErrorCode() == PHYSFS_ERR_FILES_STILL_OPEN) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to unmount '%s': it still has files open", lr->physfsMountSource);
+    if (PHYSFS_isInit() && !SDL_PhysFS_Unmount(lr->physfsMountSource) && PHYSFS_getMountPoint(lr->physfsMountSource) != NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to unmount '%s': %s", lr->physfsMountSource, SDL_GetError());
         return;
     }
     lr->physfsMountSource[0] = '\0';
