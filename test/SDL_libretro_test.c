@@ -677,6 +677,25 @@ static int SDLCALL test_Input(void *arg) {
     SDLTest_AssertCheck(!test_keyDown, "Key up reports released");
     lr->core.keyboard_event = NULL;
 
+    // The polled table and the keyboard callback must name each key the same
+    // way: any RETROK_* that polls a key is the one the callback reports for
+    // it, apart from Super, which is another name for the Meta keys.
+    for (unsigned key = 0; key < RETROK_LAST; key++) {
+        SDL_Scancode sc = SDL_Libretro_RetroKeyToScancode(key);
+        if (sc == SDL_SCANCODE_UNKNOWN || key == RETROK_LSUPER || key == RETROK_RSUPER) {
+            continue;
+        }
+        SDLTest_AssertCheck(SDL_Libretro_ScancodeToRetroKey(sc) == key,
+            "RETROK %u round-trips through scancode %d, got %u", key, (int)sc, SDL_Libretro_ScancodeToRetroKey(sc));
+    }
+    // Shifted symbols share a key with their base symbol, so they never read as pressed.
+    SDLTest_AssertCheck(SDL_Libretro_RetroKeyToScancode(RETROK_HASH) == SDL_SCANCODE_UNKNOWN, "RETROK_HASH has no key");
+    SDLTest_AssertCheck(SDL_Libretro_RetroKeyToScancode(RETROK_PLUS) == SDL_SCANCODE_UNKNOWN, "RETROK_PLUS has no key");
+    SDLTest_AssertCheck(SDL_Libretro_RetroKeyToScancode(RETROK_3) == SDL_SCANCODE_3, "RETROK_3 is the 3 key");
+    SDLTest_AssertCheck(SDL_Libretro_RetroKeyToScancode(RETROK_PAUSE) == SDL_SCANCODE_PAUSE, "RETROK_PAUSE is the Pause key");
+    SDLTest_AssertCheck(SDL_Libretro_ScancodeToRetroKey(SDL_SCANCODE_PRINTSCREEN) == RETROK_PRINT, "Print Screen is RETROK_PRINT");
+    SDLTest_AssertCheck(SDL_Libretro_ScancodeToRetroKey(SDL_SCANCODE_NONUSBACKSLASH) == RETROK_OEM_102, "ISO key is RETROK_OEM_102");
+
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 }
