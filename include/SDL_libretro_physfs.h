@@ -103,23 +103,72 @@ static struct retro_vfs_file_handle* SDL_Libretro_PhysFS_VFS_Open(const char* pa
 
 /**
  * @internal
- * PhysFS VFS Stat64 override, falling through to the SDL VFS.
+ * PhysFS stat, falling through to the SDL VFS. Everything under the mount
+ * point is in an archive, so it's read-only. An archive entry without a
+ * recorded time reports a modification time of 0.
  *
- * @see SDL_Libretro_VFS_Stat64()
+ * @see SDL_Libretro_VFS_StatFull()
  */
-static int SDL_Libretro_PhysFS_VFS_Stat64(const char* path, int64_t* size) {
+static int SDL_Libretro_PhysFS_VFS_StatFull(const char* path, int64_t* size, int64_t* mtime) {
     SDL_PathInfo info;
     if (SDL_Libretro_PhysFS_IsMountPath(path) && SDL_PhysFS_GetPathInfo(path, &info)) {
-        int flags = RETRO_VFS_STAT_IS_VALID;
+        int flags = RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_READONLY;
         if (info.type == SDL_PATHTYPE_DIRECTORY) {
             flags |= RETRO_VFS_STAT_IS_DIRECTORY;
         }
         if (size != NULL) {
             *size = (int64_t)info.size;
         }
+        if (mtime != NULL) {
+            *mtime = (int64_t)(info.modify_time / SDL_NS_PER_SECOND);
+        }
         return flags;
     }
-    return SDL_Libretro_VFS_Stat64(path, size);
+    return SDL_Libretro_VFS_StatFull(path, size, mtime);
+}
+
+/**
+ * @internal
+ * PhysFS VFS Stat64 override, falling through to the SDL VFS.
+ *
+ * @see SDL_Libretro_VFS_Stat64()
+ */
+static int SDL_Libretro_PhysFS_VFS_Stat64(const char* path, int64_t* size) {
+    return SDL_Libretro_PhysFS_VFS_StatFull(path, size, NULL);
+}
+
+/**
+ * @internal
+ * PhysFS VFS GetMtime override, falling through to the SDL VFS. Fails for an
+ * archive entry without a recorded time.
+ *
+ * @see SDL_Libretro_VFS_GetMtime()
+ */
+static int SDL_Libretro_PhysFS_VFS_GetMtime(const char* path, int64_t* mtime) {
+    SDL_PathInfo info;
+    if (SDL_Libretro_PhysFS_IsMountPath(path) && SDL_PhysFS_GetPathInfo(path, &info)) {
+        if (!mtime || info.modify_time == 0) return -1;
+        *mtime = (int64_t)(info.modify_time / SDL_NS_PER_SECOND);
+        return 0;
+    }
+    return SDL_Libretro_VFS_GetMtime(path, mtime);
+}
+
+/**
+ * @internal
+ * PhysFS VFS CopyBegin override: copies a file out of the archive. The
+ * destination is always on the real file system.
+ *
+ * @see SDL_Libretro_VFS_CopyBegin()
+ */
+static struct retro_vfs_copy_handle* SDL_Libretro_PhysFS_VFS_CopyBegin(const char* src, const char* dst, unsigned flags) {
+    SDL_PathInfo info;
+    if (SDL_Libretro_PhysFS_IsMountPath(src) && dst && *dst && SDL_strcmp(src, dst) != 0 &&
+        SDL_PhysFS_GetPathInfo(src, &info) && info.type == SDL_PATHTYPE_FILE) {
+        SDL_IOStream* io = SDL_PhysFS_IOFromFile(src, NULL);
+        return io ? SDL_Libretro_VFS_CopyBeginIO(io, dst, flags) : NULL;
+    }
+    return SDL_Libretro_VFS_CopyBegin(src, dst, flags);
 }
 
 /**
@@ -150,7 +199,7 @@ static struct retro_vfs_dir_handle* SDL_Libretro_PhysFS_VFS_Opendir(const char* 
     if (!SDL_Libretro_PhysFS_IsMountPath(dir) || !SDL_PhysFS_GetPathInfo(dir, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
         return SDL_Libretro_VFS_Opendir(dir, include_hidden);
     }
-    return SDL_Libretro_VFS_OpendirWith(dir, include_hidden, SDL_PhysFS_EnumerateDirectory, SDL_PhysFS_GetPathInfo);
+    return SDL_Libretro_VFS_OpendirWith(dir, include_hidden, SDL_PhysFS_EnumerateDirectory, SDL_PhysFS_GetPathInfo, SDL_Libretro_PhysFS_VFS_StatFull);
 }
 
 /**
@@ -177,9 +226,9 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
  * it again before each archive load. Cores can then read content directly
  * from the mounted archive through the VFS. Safe to call repeatedly.
  *
- * PhysFS only overrides the SDL VFS's open, stat and opendir, and only while
- * they're the SDL VFS's own: a VFS set with SDL_Libretro_SetVFS() is left as
- * it is. Archives still load then, with content handed over as bytes, or
+ * PhysFS only overrides the SDL VFS's open, stat, opendir, get_mtime and
+ * copy_begin, and only while they're the SDL VFS's own: a VFS set with
+ * SDL_Libretro_SetVFS() is left as it is. Archives still load then, with content handed over as bytes, or
  * extracted for cores that need a path.
  *
  * PhysFS is global: one the application already initialized is used as it
@@ -217,6 +266,12 @@ bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
     if (lr->vfs_interface.opendir == SDL_Libretro_VFS_Opendir) {
         lr->vfs_interface.opendir = SDL_Libretro_PhysFS_VFS_Opendir;
     }
+    if (lr->vfs_interface.get_mtime == SDL_Libretro_VFS_GetMtime) {
+        lr->vfs_interface.get_mtime = SDL_Libretro_PhysFS_VFS_GetMtime;
+    }
+    if (lr->vfs_interface.copy_begin == SDL_Libretro_VFS_CopyBegin) {
+        lr->vfs_interface.copy_begin = SDL_Libretro_PhysFS_VFS_CopyBegin;
+    }
     return true;
 }
 
@@ -251,6 +306,12 @@ void SDL_Libretro_PhysFS_Quit(SDL_Libretro* lr) {
     }
     if (lr->vfs_interface.opendir == SDL_Libretro_PhysFS_VFS_Opendir) {
         lr->vfs_interface.opendir = SDL_Libretro_VFS_Opendir;
+    }
+    if (lr->vfs_interface.get_mtime == SDL_Libretro_PhysFS_VFS_GetMtime) {
+        lr->vfs_interface.get_mtime = SDL_Libretro_VFS_GetMtime;
+    }
+    if (lr->vfs_interface.copy_begin == SDL_Libretro_PhysFS_VFS_CopyBegin) {
+        lr->vfs_interface.copy_begin = SDL_Libretro_VFS_CopyBegin;
     }
 
     if (!SDL_PhysFS_Quit()) {
