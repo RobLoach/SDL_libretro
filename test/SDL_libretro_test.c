@@ -2831,10 +2831,15 @@ static int SDLCALL test_PhysFSQuitClosesLeftovers(void *arg) {
     SDL_Libretro_UnloadGame(lr);
     SDLTest_AssertCheck(lr->physfsMountSource[0] != '\0', "The open file keeps the archive mounted");
 
-    // PhysFS_Quit closes them, so the archive unmounts and PhysFS shuts down.
+    // PhysFS_Quit shuts PhysFS down, which unmounts everything, so the stale
+    // mount is cleared. The leftovers fail from then on, and still close.
     SDL_Libretro_PhysFS_Quit(lr);
-    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "PhysFS_Quit closes the leftovers and unmounts the archive, got '%s'", lr->physfsMountSource);
+    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "PhysFS_Quit clears the mount record, got '%s'", lr->physfsMountSource);
     SDLTest_AssertCheck(SDL_PhysFS_WasInit() == false, "PhysFS shut down");
+    char buf[4];
+    SDLTest_AssertCheck(lr->vfs_interface.read(file, buf, sizeof(buf)) <= 0, "The leftover file fails to read");
+    SDLTest_AssertCheck(lr->vfs_interface.close(file) == 0, "The leftover file still closes");
+    SDLTest_AssertCheck(lr->vfs_interface.closedir(dir) == 0, "The leftover directory still closes");
 
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
@@ -3602,52 +3607,34 @@ static int64_t test_AppVFSSize(struct retro_vfs_file_handle* stream) {
     return SDL_Libretro_VFS_Size(stream);
 }
 
-static int SDLCALL test_PhysFSKeepsAppVFS(void *arg) {
+static int SDLCALL test_PhysFSLeavesAppVFS(void *arg) {
     (void)arg;
 #if !defined(TEST_CONTENT_PATH)
     SDLTest_AssertCheck(false, "TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
     SDL_Libretro* lr = SDL_Libretro_Create();
-    // VFS callbacks reach the context through the active core; stand in for one.
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
     struct retro_vfs_interface app = {0};
     app.open = test_AppVFSOpen;
     app.size = test_AppVFSSize;
     SDL_Libretro_SetVFS(lr, &app);
     test_appVFSOpenCalls = 0;
-    test_appVFSSizeCalls = 0;
 
+    // PhysFS leaves the application's open alone, and only overrides what is
+    // still the SDL VFS's own.
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
-    SDLTest_AssertCheck(lr->vfs_interface.open != test_AppVFSOpen, "PhysFS overrides are installed");
-
-    // Paths outside PhysFS reach the application's VFS.
+    SDLTest_AssertCheck(lr->vfs_interface.open == test_AppVFSOpen, "The app's open is kept");
+    SDLTest_AssertCheck(lr->vfs_interface.size == test_AppVFSSize, "The app's size is kept");
+    SDLTest_AssertCheck(lr->vfs_interface.stat_64 == SDL_Libretro_PhysFS_VFS_Stat64, "The SDL VFS's stat is overridden");
     struct retro_vfs_file_handle* h = lr->vfs_interface.open(TEST_CONTENT_PATH, RETRO_VFS_FILE_ACCESS_READ, 0);
-    SDLTest_AssertCheck(h != NULL && test_appVFSOpenCalls == 1, "Non-PhysFS open reaches the app VFS");
-    SDLTest_AssertCheck(lr->vfs_interface.size(h) > 0 && test_appVFSSizeCalls == 1, "Non-PhysFS size reaches the app VFS");
+    SDLTest_AssertCheck(h != NULL && test_appVFSOpenCalls == 1, "Opens reach the app's VFS");
     lr->vfs_interface.close(h);
 
-    // Files in the mount are served by PhysFS, without the application's VFS.
-    SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, SDL_LIBRETRO_PHYSFS_MOUNT_POINT, true) == true, "Zip mounted");
-    h = lr->vfs_interface.open(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/test_content.txt", RETRO_VFS_FILE_ACCESS_READ, 0);
-    SDLTest_AssertCheck(h != NULL && test_appVFSOpenCalls == 1, "PhysFS open is served from the mount");
-    SDLTest_AssertCheck(lr->vfs_interface.size(h) > 0 && test_appVFSSizeCalls == 1, "PhysFS handle size skips the app VFS");
-    SDLTest_AssertCheck(lr->vfs_interface.close(h) == 0, "PhysFS handle closes");
-    SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH);
-
-    // Quitting PhysFS restores the application's VFS.
+    // Quitting leaves the application's VFS as it was.
     SDL_Libretro_PhysFS_Quit(lr);
-    SDLTest_AssertCheck(lr->vfs_interface.open == test_AppVFSOpen, "App open restored after PhysFS_Quit");
-    SDLTest_AssertCheck(lr->vfs_interface.size == test_AppVFSSize, "App size restored after PhysFS_Quit");
+    SDLTest_AssertCheck(lr->vfs_interface.open == test_AppVFSOpen, "App open kept after PhysFS_Quit");
+    SDLTest_AssertCheck(lr->vfs_interface.stat_64 == SDL_Libretro_VFS_Stat64, "SDL stat restored after PhysFS_Quit");
 
-    // A VFS set after PhysFS_Init replaces the overrides and survives Quit.
-    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds again");
-    SDL_Libretro_SetVFS(lr, NULL);
-    SDL_Libretro_PhysFS_Quit(lr);
-    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "Later VFS kept after PhysFS_Quit");
-
-    SDL_Libretro_active = prevActive;
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 #endif
@@ -5400,7 +5387,7 @@ static int SDLCALL test_SetVFS(void *arg) {
     SDLTest_AssertCheck(SDL_PhysFS_WasInit(), "Create starts PhysFS");
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(NULL) == false, "PhysFS_Init(NULL) false");
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
-    SDLTest_AssertCheck(lr->physfsHandles != 0, "PhysFS is in use on the context");
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit(), "PhysFS is running");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open, "PhysFS_Init routes the VFS through PhysFS");
     SDLTest_AssertCheck(lr->vfs_interface.remove == SDL_Libretro_VFS_Remove, "PhysFS keeps the SDL VFS for the rest");
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init is safe to call again");
@@ -5430,7 +5417,7 @@ static int SDLCALL test_SetVFS(void *arg) {
     // PhysFS_Quit restores the VFS and shuts PhysFS down, and is safe to call
     // again.
     SDL_Libretro_PhysFS_Quit(lr);
-    SDLTest_AssertCheck(lr->physfsHandles == 0, "PhysFS_Quit lets go of the context's handle set");
+    SDLTest_AssertCheck(lr->vfs_interface.stat_64 == SDL_Libretro_VFS_Stat64, "PhysFS_Quit takes the overrides out");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "PhysFS_Quit restores the SDL VFS");
     SDLTest_AssertCheck(SDL_PhysFS_WasInit() == false, "PhysFS_Quit shuts PhysFS down");
     SDL_Libretro_PhysFS_Quit(lr);
@@ -6992,7 +6979,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_LoadGameIOFullpath, "IO load spills need_fullpath content to disk"),
 #ifdef TEST_CONTENT_ZIP_PATH
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameZip, "Load game out of a zip via PhysFS"),
-    LIBRETRO_TEST_CASE(test_PhysFSQuitClosesLeftovers, "PhysFS_Quit closes handles the core left open"),
+    LIBRETRO_TEST_CASE(test_PhysFSQuitClosesLeftovers, "Handles the core left open survive PhysFS_Quit"),
 #ifdef TEST_CONTENT_7Z_PATH
     LIBRETRO_TEST_CASE(test_PhysFSLoadGame7z, "Load game out of a 7z via PhysFS"),
 #endif
@@ -7002,7 +6989,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_PhysFSBlockExtractLibrary, "block_extract library cores receive the raw archive"),
     LIBRETRO_TEST_CASE(test_PhysFSNonZip,      "PhysFS loader passes non-zip content through"),
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameIO,  "Load game out of a zip stream via PhysFS"),
-    LIBRETRO_TEST_CASE(test_PhysFSKeepsAppVFS, "PhysFS falls through to and restores the app VFS"),
+    LIBRETRO_TEST_CASE(test_PhysFSLeavesAppVFS, "PhysFS leaves an app VFS alone"),
     LIBRETRO_TEST_CASE(test_PhysFSPickPriority, "Content pick prefers disc metadata and base-name matches"),
     LIBRETRO_TEST_CASE(test_PhysFSNestedDir,   "Content in a zip subdirectory is found"),
     LIBRETRO_TEST_CASE(test_PhysFSLoadSecondZip, "Loading a second zip keeps it mounted"),
