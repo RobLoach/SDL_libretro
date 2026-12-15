@@ -72,12 +72,13 @@ static char* SDL_Libretro_PhysFS_GetArchiveExtensions(void) {
 /**
  * @internal
  * The context whose PhysFS overrides are in use, reached through the active
- * context since libretro VFS callbacks carry no userdata. NULL when PhysFS
- * isn't initialized on it.
+ * context since libretro VFS callbacks carry no userdata. NULL when
+ * SDL_Libretro_PhysFS_Init() isn't in effect on it, which is exactly when it
+ * has no handle set.
  */
 static SDL_Libretro* SDL_Libretro_PhysFS_Context(void) {
     SDL_Libretro* lr = SDL_Libretro_active;
-    return (lr && lr->physfsReady) ? lr : NULL;
+    return (lr && lr->physfsHandles) ? lr : NULL;
 }
 
 /**
@@ -89,27 +90,36 @@ static SDL_Libretro* SDL_Libretro_PhysFS_Context(void) {
 
 /**
  * @internal
+ * The key a handle is tracked under: "file:" or "dir:", then its address.
+ */
+static void SDL_Libretro_PhysFS_HandleKey(char* key, size_t keySize, const void* handle, bool isDir) {
+    SDL_snprintf(key, keySize, "%s%p", isDir ? "dir:" : "file:", handle);
+}
+
+/**
+ * @internal
  * Remember a handle opened out of PhysFS. These are SDL VFS handles, so
  * they're always served by the SDL VFS, while any other handle belongs to
- * the previous VFS.
+ * the previous VFS. The handle itself is kept, so SDL_Libretro_PhysFS_Quit()
+ * can close any the core left open.
  */
-static bool SDL_Libretro_PhysFS_TrackHandle(const void* handle) {
+static bool SDL_Libretro_PhysFS_TrackHandle(void* handle, bool isDir) {
     SDL_Libretro* lr = SDL_Libretro_PhysFS_Context();
     if (!lr) return false;
     char key[32];
-    SDL_snprintf(key, sizeof(key), "%p", handle);
-    return SDL_SetBooleanProperty(lr->physfsHandles, key, true);
+    SDL_Libretro_PhysFS_HandleKey(key, sizeof(key), handle, isDir);
+    return SDL_SetPointerProperty(lr->physfsHandles, key, handle);
 }
 
 /**
  * @internal
  * Whether the handle was opened out of PhysFS; `untrack` also forgets it.
  */
-static bool SDL_Libretro_PhysFS_IsHandle(const void* handle, bool untrack) {
+static bool SDL_Libretro_PhysFS_IsHandle(const void* handle, bool isDir, bool untrack) {
     SDL_Libretro* lr = SDL_Libretro_PhysFS_Context();
     if (!lr || !handle) return false;
     char key[32];
-    SDL_snprintf(key, sizeof(key), "%p", handle);
+    SDL_Libretro_PhysFS_HandleKey(key, sizeof(key), handle, isDir);
     if (!SDL_HasProperty(lr->physfsHandles, key)) return false;
     if (untrack) {
         SDL_ClearProperty(lr->physfsHandles, key);
@@ -146,7 +156,7 @@ static struct retro_vfs_file_handle* SDL_Libretro_PhysFS_VFS_Open(const char* pa
         SDL_IOStream* io = (mode & RETRO_VFS_FILE_ACCESS_READ) != 0 ? SDL_PhysFS_IOFromFile(path, NULL) : NULL;
         if (io) {
             struct retro_vfs_file_handle* h = SDL_Libretro_VFS_WrapIO(io, path, mode);
-            if (h && !SDL_Libretro_PhysFS_TrackHandle(h)) {
+            if (h && !SDL_Libretro_PhysFS_TrackHandle(h, false)) {
                 SDL_Libretro_VFS_Close(h);
                 return NULL;
             }
@@ -162,67 +172,67 @@ static struct retro_vfs_file_handle* SDL_Libretro_PhysFS_VFS_Open(const char* pa
  * previous VFS.
  */
 static const char* SDL_Libretro_PhysFS_VFS_GetPath(struct retro_vfs_file_handle* stream) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_GetPath(stream);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_GetPath(stream);
     return SDL_LIBRETRO_PHYSFS_PREV(get_path, SDL_Libretro_VFS_GetPath)(stream);
 }
 
 static int SDL_Libretro_PhysFS_VFS_Close(struct retro_vfs_file_handle* stream) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, true)) return SDL_Libretro_VFS_Close(stream);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, true)) return SDL_Libretro_VFS_Close(stream);
     return SDL_LIBRETRO_PHYSFS_PREV(close, SDL_Libretro_VFS_Close)(stream);
 }
 
 static int64_t SDL_Libretro_PhysFS_VFS_Size(struct retro_vfs_file_handle* stream) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_Size(stream);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_Size(stream);
     return SDL_LIBRETRO_PHYSFS_PREV(size, SDL_Libretro_VFS_Size)(stream);
 }
 
 static int64_t SDL_Libretro_PhysFS_VFS_Tell(struct retro_vfs_file_handle* stream) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_Tell(stream);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_Tell(stream);
     return SDL_LIBRETRO_PHYSFS_PREV(tell, SDL_Libretro_VFS_Tell)(stream);
 }
 
 static int64_t SDL_Libretro_PhysFS_VFS_Seek(struct retro_vfs_file_handle* stream, int64_t offset, int seek_position) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_Seek(stream, offset, seek_position);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_Seek(stream, offset, seek_position);
     return SDL_LIBRETRO_PHYSFS_PREV(seek, SDL_Libretro_VFS_Seek)(stream, offset, seek_position);
 }
 
 static int64_t SDL_Libretro_PhysFS_VFS_Read(struct retro_vfs_file_handle* stream, void* s, uint64_t len) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_Read(stream, s, len);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_Read(stream, s, len);
     return SDL_LIBRETRO_PHYSFS_PREV(read, SDL_Libretro_VFS_Read)(stream, s, len);
 }
 
 static int64_t SDL_Libretro_PhysFS_VFS_Write(struct retro_vfs_file_handle* stream, const void* s, uint64_t len) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_Write(stream, s, len);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_Write(stream, s, len);
     return SDL_LIBRETRO_PHYSFS_PREV(write, SDL_Libretro_VFS_Write)(stream, s, len);
 }
 
 static int SDL_Libretro_PhysFS_VFS_Flush(struct retro_vfs_file_handle* stream) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_Flush(stream);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_Flush(stream);
     return SDL_LIBRETRO_PHYSFS_PREV(flush, SDL_Libretro_VFS_Flush)(stream);
 }
 
 static int64_t SDL_Libretro_PhysFS_VFS_Truncate(struct retro_vfs_file_handle* stream, int64_t length) {
-    if (SDL_Libretro_PhysFS_IsHandle(stream, false)) return SDL_Libretro_VFS_Truncate(stream, length);
+    if (SDL_Libretro_PhysFS_IsHandle(stream, false, false)) return SDL_Libretro_VFS_Truncate(stream, length);
     return SDL_LIBRETRO_PHYSFS_PREV(truncate, SDL_Libretro_VFS_Truncate)(stream, length);
 }
 
 static bool SDL_Libretro_PhysFS_VFS_Readdir(struct retro_vfs_dir_handle* dirstream) {
-    if (SDL_Libretro_PhysFS_IsHandle(dirstream, false)) return SDL_Libretro_VFS_Readdir(dirstream);
+    if (SDL_Libretro_PhysFS_IsHandle(dirstream, true, false)) return SDL_Libretro_VFS_Readdir(dirstream);
     return SDL_LIBRETRO_PHYSFS_PREV(readdir, SDL_Libretro_VFS_Readdir)(dirstream);
 }
 
 static const char* SDL_Libretro_PhysFS_VFS_DirentGetName(struct retro_vfs_dir_handle* dirstream) {
-    if (SDL_Libretro_PhysFS_IsHandle(dirstream, false)) return SDL_Libretro_VFS_DirentGetName(dirstream);
+    if (SDL_Libretro_PhysFS_IsHandle(dirstream, true, false)) return SDL_Libretro_VFS_DirentGetName(dirstream);
     return SDL_LIBRETRO_PHYSFS_PREV(dirent_get_name, SDL_Libretro_VFS_DirentGetName)(dirstream);
 }
 
 static bool SDL_Libretro_PhysFS_VFS_DirentIsDir(struct retro_vfs_dir_handle* dirstream) {
-    if (SDL_Libretro_PhysFS_IsHandle(dirstream, false)) return SDL_Libretro_VFS_DirentIsDir(dirstream);
+    if (SDL_Libretro_PhysFS_IsHandle(dirstream, true, false)) return SDL_Libretro_VFS_DirentIsDir(dirstream);
     return SDL_LIBRETRO_PHYSFS_PREV(dirent_is_dir, SDL_Libretro_VFS_DirentIsDir)(dirstream);
 }
 
 static int SDL_Libretro_PhysFS_VFS_Closedir(struct retro_vfs_dir_handle* dirstream) {
-    if (SDL_Libretro_PhysFS_IsHandle(dirstream, true)) return SDL_Libretro_VFS_Closedir(dirstream);
+    if (SDL_Libretro_PhysFS_IsHandle(dirstream, true, true)) return SDL_Libretro_VFS_Closedir(dirstream);
     return SDL_LIBRETRO_PHYSFS_PREV(closedir, SDL_Libretro_VFS_Closedir)(dirstream);
 }
 
@@ -318,7 +328,7 @@ static struct retro_vfs_dir_handle* SDL_Libretro_PhysFS_VFS_Opendir(const char* 
     h->isDir = isDir;
     h->count = stored;
     h->index = (size_t)-1; // readdir advances before returning
-    if (!SDL_Libretro_PhysFS_TrackHandle(h)) {
+    if (!SDL_Libretro_PhysFS_TrackHandle(h, true)) {
         SDL_Libretro_VFS_Closedir(h);
         return NULL;
     }
@@ -371,17 +381,23 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
 bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
     if (!lr) return false;
 
-    // PhysFS normally runs since SDL_Libretro_Create(). Starting it again is
-    // a no-op then, and covers it having been shut down since.
-    if (!lr->physfsReady) {
-        if (!SDL_PhysFS_Init(NULL)) {
-            return false;
-        }
-        lr->physfsReady = true;
-    }
+    // The handle set exists for as long as PhysFS is in use on the context,
+    // and tells SDL_Libretro_PhysFS_Quit() to shut it down.
+    bool created = false;
     if (!lr->physfsHandles) {
         lr->physfsHandles = SDL_CreateProperties();
         if (!lr->physfsHandles) return false;
+        created = true;
+    }
+
+    // PhysFS normally runs since SDL_Libretro_Create(). Starting it again is
+    // a no-op then, and covers it having been shut down since.
+    if (!SDL_PhysFS_Init(NULL)) {
+        if (created) {
+            SDL_DestroyProperties(lr->physfsHandles);
+            lr->physfsHandles = 0;
+        }
+        return false;
     }
 
     // Remember the VFS to fall through to, unless the overrides are already in.
@@ -412,6 +428,24 @@ bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
 }
 
 /**
+ * @internal
+ * SDL_EnumerateProperties() callback: close one handle the core left open,
+ * going by the kind in its key. Only reads the set, which is destroyed after.
+ */
+static void SDLCALL SDL_Libretro_PhysFS_CloseLeftover(void* userdata, SDL_PropertiesID props, const char* name) {
+    (void)userdata;
+    void* handle = SDL_GetPointerProperty(props, name, NULL);
+    if (!handle) return;
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Closing a PhysFS %s the core left open", SDL_strncmp(name, "dir:", 4) == 0 ? "directory" : "file");
+    if (SDL_strncmp(name, "dir:", 4) == 0) {
+        SDL_Libretro_VFS_Closedir((struct retro_vfs_dir_handle*)handle);
+    }
+    else {
+        SDL_Libretro_VFS_Close((struct retro_vfs_file_handle*)handle);
+    }
+}
+
+/**
  * Shut PhysFS down, unmounting any active archive and restoring the VFS that
  * was installed before SDL_Libretro_PhysFS_Init() on the given context.
  *
@@ -422,27 +456,29 @@ bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
  * be done with it first. SDL_Libretro_PhysFS_Init() starts it again.
  *
  * Unload the game first, since a game loaded from an archive still reads
- * from the mount. Safe to call more than once.
+ * from the mount. Files and directories the core left open through the VFS
+ * are closed. Safe to call more than once.
  *
  * @param lr the libretro context. NULL is ignored.
  *
  * @see SDL_Libretro_PhysFS_Init()
  */
 void SDL_Libretro_PhysFS_Quit(SDL_Libretro* lr) {
-    if (!lr) return;
+    if (!lr || !lr->physfsHandles) return;
+
+    // Close the handles the core left open. PhysFS would otherwise free the
+    // files under them, and keep the archive from unmounting.
+    SDL_PropertiesID handles = lr->physfsHandles;
+    SDL_EnumerateProperties(handles, SDL_Libretro_PhysFS_CloseLeftover, NULL);
+    lr->physfsHandles = 0;
+    SDL_DestroyProperties(handles);
+
     SDL_Libretro_PhysFS_ClearMount(lr);
     if (lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open) {
         SDL_Libretro_SetVFS(lr, &lr->physfsPrevVFS);
     }
-    if (lr->physfsHandles) {
-        SDL_DestroyProperties(lr->physfsHandles);
-        lr->physfsHandles = 0;
-    }
-    if (lr->physfsReady) {
-        lr->physfsReady = false;
-        if (!SDL_PhysFS_Quit()) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to shut down PhysFS: %s", SDL_GetError());
-        }
+    if (!SDL_PhysFS_Quit()) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to shut down PhysFS: %s", SDL_GetError());
     }
 }
 
