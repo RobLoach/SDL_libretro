@@ -1642,9 +1642,8 @@ static void SDL_Libretro_MenuRebuildCoreMenus(SDL_LibretroMenu* menu, bool justO
         SDL_Libretro_AreOptionsDirty(lr);
     }
     // A rebuild while the menu is open keeps the user on the option they're
-    // on, by index: the core's strings may be gone, and an open rebuild is
-    // nearly always a visibility change within the same option set.
-    int focusedOption = justOpened ? -1 : SDL_Libretro_MenuFocusedOption(menu);
+    // on, by index, as long as it's still the same option set.
+    int focusedOption = justOpened || coreChanged || countChanged ? -1 : SDL_Libretro_MenuFocusedOption(menu);
     SDL_Libretro_MenuBuildOptions(menu);
     if (focusedOption >= 0 && (unsigned)focusedOption < menu->optionStateCount && menu->optionStates[focusedOption].widget != NULL) {
         nk_console* widget = menu->optionStates[focusedOption].widget;
