@@ -42,7 +42,7 @@ SDL_Libretro_LoadGame(lr, "game.zip");
 
 Any archive type the bundled PhysFS can mount is loaded this way, which is .zip and .7z with the `SDL_LIBRETRO_PHYSFS` CMake option.
 
-PhysFS is global, and runs from `SDL_Libretro_Create()` to `SDL_Libretro_Destroy()`. An application that uses PhysFS itself shares it, and should be done with it before destroying the context.
+PhysFS is global, and runs from `SDL_Libretro_Create()` to `SDL_Libretro_Destroy()`, which call `SDL_Libretro_PhysFS_Init()` and `SDL_Libretro_PhysFS_Quit()`. An application that uses PhysFS itself shares it, and should be done with it before destroying the context.
 
 ## Menu
 

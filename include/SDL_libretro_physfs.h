@@ -31,34 +31,10 @@
 
 /**
  * @internal
- * Start PhysFS for a new context, from SDL_Libretro_Create().
- *
- * PhysFS is global, so one that's already running, whether from the
- * application or another context, is used as it is. A failure only leaves
- * archives loading as plain files, so it doesn't fail the context.
- */
-static void SDL_Libretro_PhysFS_Startup(void) {
-    if (!SDL_PhysFS_Init(NULL)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to initialize PhysFS: %s", SDL_GetError());
-    }
-}
-
-/**
- * @internal
- * Shut PhysFS down, from SDL_Libretro_Destroy().
- */
-static void SDL_Libretro_PhysFS_Shutdown(void) {
-    if (!SDL_PhysFS_Quit()) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to shut down PhysFS: %s", SDL_GetError());
-    }
-}
-
-/**
- * @internal
  * Whether PhysFS can mount `path`, going by its extension.
  *
- * PhysFS runs while a context exists (see SDL_Libretro_PhysFS_Startup()), so
- * it knows the archive types it was built with.
+ * PhysFS runs while a context exists (see SDL_Libretro_PhysFS_Init()), so it
+ * knows the archive types it was built with.
  */
 static bool SDL_Libretro_PhysFS_IsArchive(const char* path) {
     return path != NULL && SDL_PhysFS_IsArchive(path);
@@ -369,8 +345,8 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
 /**
  * Initialize PhysFS and route the libretro VFS through it.
  *
- * This will be called automatically in SDL_Libretro_PhysFS_LoadGame()
- * if PhysFS was not initialized. Cores can then read content directly
+ * SDL_Libretro_Create() calls this, and SDL_Libretro_PhysFS_LoadGame() calls
+ * it again before each archive load. Cores can then read content directly
  * from the mounted archive through the VFS, with anything outside PhysFS
  * falling through to the VFS that was installed before this call (the SDL
  * VFS, or one set with SDL_Libretro_SetVFS()). Safe to call repeatedly.
@@ -379,9 +355,8 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
  * calling this again (as SDL_Libretro_PhysFS_LoadGame() does) layers PhysFS
  * back on top of that newer VFS.
  *
- * PhysFS is global, and runs from SDL_Libretro_Create() to
- * SDL_Libretro_Destroy(). One the application already initialized is used as
- * it is.
+ * PhysFS is global: one the application already initialized is used as it
+ * is, and SDL_Libretro_PhysFS_Quit() shuts it down.
  *
  * Requires the implementation to be compiled with
  * SDL_LIBRETRO_ENABLE_PHYSFS; otherwise it always fails.
@@ -437,16 +412,17 @@ bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
 }
 
 /**
- * Unmount any active archive and restore the VFS that was installed before
- * SDL_Libretro_PhysFS_Init() on the given context.
+ * Shut PhysFS down, unmounting any active archive and restoring the VFS that
+ * was installed before SDL_Libretro_PhysFS_Init() on the given context.
  *
- * A VFS set with SDL_Libretro_SetVFS() after SDL_Libretro_PhysFS_Init() is
- * left in place.
+ * SDL_Libretro_Destroy() calls this. A VFS set with SDL_Libretro_SetVFS()
+ * after SDL_Libretro_PhysFS_Init() is left in place.
  *
- * PhysFS itself keeps running until SDL_Libretro_Destroy().
+ * PhysFS is global, so this also shuts down one the application initialized:
+ * be done with it first. SDL_Libretro_PhysFS_Init() starts it again.
  *
  * Unload the game first, since a game loaded from an archive still reads
- * from the mount. Safe to call when SDL_Libretro_PhysFS_Init() never was.
+ * from the mount. Safe to call more than once.
  *
  * @param lr the libretro context. NULL is ignored.
  *
@@ -458,10 +434,15 @@ void SDL_Libretro_PhysFS_Quit(SDL_Libretro* lr) {
     if (lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open) {
         SDL_Libretro_SetVFS(lr, &lr->physfsPrevVFS);
     }
-    lr->physfsReady = false;
     if (lr->physfsHandles) {
         SDL_DestroyProperties(lr->physfsHandles);
         lr->physfsHandles = 0;
+    }
+    if (lr->physfsReady) {
+        lr->physfsReady = false;
+        if (!SDL_PhysFS_Quit()) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to shut down PhysFS: %s", SDL_GetError());
+        }
     }
 }
 
@@ -996,12 +977,6 @@ bool SDL_Libretro_PhysFS_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const 
 
 static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
     (void)lr;
-}
-
-static void SDL_Libretro_PhysFS_Startup(void) {
-}
-
-static void SDL_Libretro_PhysFS_Shutdown(void) {
 }
 
 #endif

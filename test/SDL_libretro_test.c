@@ -5327,7 +5327,11 @@ static int SDLCALL test_SetVFS(void *arg) {
 #else
     SDL_Libretro_SetVFS(NULL, NULL);
     SDL_Libretro* lr = SDL_Libretro_Create();
+#if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
+    SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open, "Fresh context routes the VFS through PhysFS");
+#else
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "Fresh context uses the SDL VFS");
+#endif
 
     // The interface is copied, and NULL members fall back to the SDL VFS.
     struct retro_vfs_interface custom;
@@ -5385,19 +5389,19 @@ static int SDLCALL test_SetVFS(void *arg) {
     SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH);
 #endif
 
-    // PhysFS_Quit only takes the VFS overrides out: PhysFS keeps running for
-    // as long as the context does.
+    // PhysFS_Quit restores the VFS and shuts PhysFS down, and is safe to call
+    // again.
     SDL_Libretro_PhysFS_Quit(lr);
-    SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit takes the VFS overrides out");
+    SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit clears physfsReady");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "PhysFS_Quit restores the SDL VFS");
-    SDLTest_AssertCheck(SDL_PhysFS_WasInit(), "PhysFS keeps running while the context exists");
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit() == false, "PhysFS_Quit shuts PhysFS down");
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit() == false, "PhysFS_Quit is safe to call again");
 
-    // If something shut PhysFS down, PhysFS_Init starts it again.
-    SDLTest_AssertCheck(SDL_PhysFS_Quit() == true, "Application shuts PhysFS down");
+    // PhysFS_Init starts it again.
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init starts PhysFS again");
     SDLTest_AssertCheck(SDL_PhysFS_WasInit(), "PhysFS is running again");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open, "VFS is routed through PhysFS again");
-    SDL_Libretro_PhysFS_Quit(lr);
 #else
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == false, "PhysFS_Init fails without SDL_LIBRETRO_ENABLE_PHYSFS");
 #endif
