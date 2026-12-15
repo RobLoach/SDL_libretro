@@ -985,8 +985,7 @@ struct SDL_Libretro {
     void* userData; /**< Generic data available to the implementation. */
 
 #if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
-    bool physfsReady; /**< PhysFS is initialized and the VFS overrides are installed. */
-    bool physfsStarted; /**< SDL_Libretro_PhysFS_Init() started PhysFS, so SDL_Libretro_PhysFS_Quit() shuts it down. */
+    bool physfsReady; /**< The PhysFS VFS overrides are installed. */
     char physfsMountSource[SDL_LIBRETRO_MAX_PATH]; /**< The archive currently mounted at the mount point. */
     struct retro_vfs_interface physfsPrevVFS; /**< The VFS the PhysFS overrides fall through to, restored by SDL_Libretro_PhysFS_Quit(). */
     SDL_PropertiesID physfsHandles; /**< The file and directory handles opened out of PhysFS, keyed by their address, so they're routed to the SDL VFS. */
@@ -1104,6 +1103,8 @@ static bool SDL_Libretro_CloseConfig(SDL_Libretro* lr);
 // PhysFS
 
 static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr);
+static void SDL_Libretro_PhysFS_Startup(void);
+static void SDL_Libretro_PhysFS_Shutdown(void);
 
 /**
  * The clock that paces SDL_Libretro_Update() and the frame-time callback, in nanoseconds.

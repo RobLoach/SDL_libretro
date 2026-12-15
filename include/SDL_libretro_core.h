@@ -129,6 +129,10 @@ SDL_Libretro* SDL_Libretro_Create(void) {
     // Gamepads connected before the context existed won't send an added event.
     SDL_Libretro_ScanGamepads(lr);
 
+    // PhysFS runs for as long as the context does, so archives can be checked
+    // and mounted at any point.
+    SDL_Libretro_PhysFS_Startup();
+
     return lr;
 }
 
@@ -149,8 +153,9 @@ void SDL_Libretro_Destroy(SDL_Libretro* lr) {
     SDL_Libretro_UnloadGame(lr);
     SDL_Libretro_UnloadCore(lr);
 
-    // Tear down PhysFS if it was initialized.
+    // Unmount any archive and restore the VFS, then shut PhysFS down.
     SDL_Libretro_PhysFS_Quit(lr);
+    SDL_Libretro_PhysFS_Shutdown();
 
     for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
         if (lr->gamepads[i]) {
