@@ -34,11 +34,16 @@
  * Whether PhysFS can mount `path`, going by its extension.
  *
  * PhysFS only knows the archive types it was built with once it's
- * initialized, so it's held for the check. SDL_PhysFS counts its users, so
- * that's cheap when it's already running.
+ * initialized, so when it isn't running yet, it's started for the check.
  */
 static bool SDL_Libretro_PhysFS_IsArchive(const char* path) {
-    if (!path || !SDL_PhysFS_Init(NULL)) {
+    if (!path) {
+        return false;
+    }
+    if (SDL_PhysFS_WasInit()) {
+        return SDL_PhysFS_IsArchive(path);
+    }
+    if (!SDL_PhysFS_Init(NULL)) {
         return false;
     }
     bool result = SDL_PhysFS_IsArchive(path);
@@ -55,12 +60,17 @@ static bool SDL_Libretro_PhysFS_IsArchive(const char* path) {
  * @return the list to SDL_free(), or NULL on failure.
  */
 static char* SDL_Libretro_PhysFS_GetArchiveExtensions(void) {
-    if (!SDL_PhysFS_Init(NULL)) {
+    // Started just for the query when it isn't running yet, as in
+    // SDL_Libretro_PhysFS_IsArchive().
+    bool started = !SDL_PhysFS_WasInit();
+    if (started && !SDL_PhysFS_Init(NULL)) {
         return NULL;
     }
     int count = 0;
     char** types = SDL_PhysFS_GetArchiveTypes(&count);
-    SDL_PhysFS_Quit();
+    if (started) {
+        SDL_PhysFS_Quit();
+    }
     if (!types) {
         return NULL;
     }
@@ -345,7 +355,7 @@ static struct retro_vfs_dir_handle* SDL_Libretro_PhysFS_VFS_Opendir(const char* 
  */
 static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
     if (!lr || lr->physfsMountSource[0] == '\0') return;
-    if (SDL_PhysFS_WasInit() > 0 && !SDL_PhysFS_Unmount(lr->physfsMountSource) && SDL_PhysFS_GetMountPoint(lr->physfsMountSource) != NULL) {
+    if (SDL_PhysFS_WasInit() && !SDL_PhysFS_Unmount(lr->physfsMountSource) && SDL_PhysFS_GetMountPoint(lr->physfsMountSource) != NULL) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to unmount '%s': %s", lr->physfsMountSource, SDL_GetError());
         return;
     }
@@ -365,9 +375,8 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
  * calling this again (as SDL_Libretro_PhysFS_LoadGame() does) layers PhysFS
  * back on top of that newer VFS.
  *
- * PhysFS is global, so every context shares it with the application. One
- * the application already initialized is used as it is, and left running by
- * SDL_Libretro_PhysFS_Quit().
+ * PhysFS is global. When the application already initialized it, it's used as
+ * it is, and left running by SDL_Libretro_PhysFS_Quit().
  *
  * Requires the implementation to be compiled with
  * SDL_LIBRETRO_ENABLE_PHYSFS; otherwise it always fails.
@@ -382,11 +391,14 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr) {
 bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
     if (!lr) return false;
 
-    // SDL_PhysFS counts its users, so every context shares one PhysFS, and
-    // the last one shuts it down, unless the application started it.
+    // PhysFS is global: start it only when nobody has, and remember that, so
+    // SDL_Libretro_PhysFS_Quit() leaves one the application started running.
     if (!lr->physfsReady) {
-        if (!SDL_PhysFS_Init(NULL)) {
-            return false;
+        if (!SDL_PhysFS_WasInit()) {
+            if (!SDL_PhysFS_Init(NULL)) {
+                return false;
+            }
+            lr->physfsStarted = true;
         }
         lr->physfsReady = true;
     }
@@ -429,9 +441,8 @@ bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
  * A VFS set with SDL_Libretro_SetVFS() after SDL_Libretro_PhysFS_Init() is
  * left in place.
  *
- * PhysFS itself is only shut down when it was initialized by
- * SDL_Libretro_PhysFS_Init() and no other context still uses it; a PhysFS
- * the application initialized is left running.
+ * PhysFS itself is only shut down when SDL_Libretro_PhysFS_Init() started it;
+ * a PhysFS the application initialized is left running.
  *
  * Unload the game first, since a game loaded from an archive still reads
  * from the mount. Safe to call when PhysFS was never initialized.
@@ -448,7 +459,10 @@ void SDL_Libretro_PhysFS_Quit(SDL_Libretro* lr) {
     }
     if (lr->physfsReady) {
         lr->physfsReady = false;
-        SDL_PhysFS_Quit();
+        if (lr->physfsStarted) {
+            lr->physfsStarted = false;
+            SDL_PhysFS_Quit();
+        }
     }
     if (lr->physfsHandles) {
         SDL_DestroyProperties(lr->physfsHandles);
@@ -679,8 +693,8 @@ static bool SDL_Libretro_PhysFS_PeekContent(SDL_Libretro* lr, const char* path, 
 
     // A private mount point keeps any running game's mount intact.
     const char* peekMount = SDL_LIBRETRO_PHYSFS_MOUNT_POINT "_peek";
-    // Mounting fails for a path that's already mounted, by another context or
-    // the application, as that mount isn't this context's to unmount.
+    // Mounting fails for a path the application already mounted, as that mount
+    // isn't this context's to unmount.
     if (!SDL_PhysFS_Mount(path, peekMount, true)) {
         return false;
     }
@@ -733,9 +747,9 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
     }
 
     if (SDL_Libretro_PhysFS_Init(lr) && !coreTakesArchive) {
-        // A path that's already mounted, by another context or the application,
-        // isn't this context's to mount or unmount, so the load fails rather
-        // than falling back to the raw archive.
+        // A path the application already mounted isn't this context's to mount
+        // or unmount, so the load fails rather than falling back to the raw
+        // archive.
         if (SDL_PhysFS_GetMountPoint(gamePath) != NULL) {
             SDL_free(data);
             return SDL_SetError("[SDL_Libretro] Cannot load '%s': it is already mounted in PhysFS", gamePath);
@@ -885,9 +899,8 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
  *                 content-less core load.
  * @returns true when the game loaded, false on failure, including when lr is
  *          NULL, no suitable content is found inside the archive, no core can
- *          run it, or the archive is already mounted in PhysFS by another
- *          context or the application; call SDL_GetError() for more
- *          information.
+ *          run it, or the archive is already mounted in PhysFS by the
+ *          application; call SDL_GetError() for more information.
  *
  * @see SDL_Libretro_LoadGame()
  */

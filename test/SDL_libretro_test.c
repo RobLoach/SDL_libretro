@@ -2949,7 +2949,7 @@ static int SDLCALL test_PhysFSForeignMount(void *arg) {
     SDL_Libretro_SetRenderer(lr, renderer);
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
 
-    // The application (or another context) has the archive mounted already.
+    // The application has the archive mounted already.
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init succeeds");
     SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, "app", true) == true, "Application mounts the zip");
 
@@ -5384,23 +5384,21 @@ static int SDLCALL test_SetVFS(void *arg) {
     SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH);
 #endif
 
-    // A second context shares PhysFS, which stays up until the last one quits.
-    SDL_Libretro* other = SDL_Libretro_Create();
-    SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(other) == true, "PhysFS_Init succeeds on a second context");
+    // PhysFS_Init started PhysFS, so PhysFS_Quit shuts it down.
+    SDLTest_AssertCheck(lr->physfsStarted == true, "PhysFS_Init started PhysFS");
     SDL_Libretro_PhysFS_Quit(lr);
-    SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit shuts PhysFS down");
+    SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit lets go of PhysFS");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_VFS_Open, "PhysFS_Quit restores the SDL VFS");
-    SDLTest_AssertCheck(SDL_PhysFS_WasInit() > 0, "PhysFS stays up for the other context");
-    SDL_Libretro_Destroy(other);
-    SDLTest_AssertCheck(SDL_PhysFS_WasInit() == 0, "The last context shuts PhysFS down");
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit() == false, "PhysFS_Quit shuts down the PhysFS it started");
 
     // A PhysFS the application initialized is used as it is, and left running.
     SDLTest_AssertCheck(SDL_PhysFS_Init(NULL) == true, "Application initializes PhysFS");
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == true, "PhysFS_Init reuses the application's PhysFS");
+    SDLTest_AssertCheck(lr->physfsStarted == false, "PhysFS_Init didn't start the application's PhysFS");
     SDLTest_AssertCheck(lr->vfs_interface.open == SDL_Libretro_PhysFS_VFS_Open, "VFS is routed through the application's PhysFS");
     SDL_Libretro_PhysFS_Quit(lr);
     SDLTest_AssertCheck(lr->physfsReady == false, "PhysFS_Quit lets go of the application's PhysFS");
-    SDLTest_AssertCheck(SDL_PhysFS_WasInit() > 0, "The application's PhysFS is left running");
+    SDLTest_AssertCheck(SDL_PhysFS_WasInit(), "The application's PhysFS is left running");
     SDLTest_AssertCheck(SDL_PhysFS_Quit() == true, "Application shuts PhysFS down");
 #else
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_Init(lr) == false, "PhysFS_Init fails without SDL_LIBRETRO_ENABLE_PHYSFS");
