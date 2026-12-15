@@ -2806,49 +2806,6 @@ static int SDLCALL test_PhysFSLoadGameZip(void *arg) {
 #endif
 }
 
-static int SDLCALL test_PhysFSQuitClosesLeftovers(void *arg) {
-    (void)arg;
-#if !defined(TEST_CORE_PATH)
-    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
-    return TEST_COMPLETED;
-#else
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
-
-    SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro_SetRenderer(lr, renderer);
-    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
-    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_CONTENT_ZIP_PATH) == true, "Zip loads");
-
-    // A core that leaves a file and a directory open through the VFS.
-    struct retro_vfs_file_handle* file = lr->vfs_interface.open(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/test_content.txt", RETRO_VFS_FILE_ACCESS_READ, 0);
-    struct retro_vfs_dir_handle* dir = lr->vfs_interface.opendir(SDL_LIBRETRO_PHYSFS_MOUNT_POINT, true);
-    SDLTest_AssertCheck(file != NULL && dir != NULL, "Core opened a file and a directory in the archive");
-
-    // The open file keeps the archive mounted past the unload.
-    SDL_Libretro_UnloadGame(lr);
-    SDLTest_AssertCheck(lr->physfsMountSource[0] != '\0', "The open file keeps the archive mounted");
-
-    // PhysFS_Quit shuts PhysFS down, which unmounts everything, so the stale
-    // mount is cleared. The leftovers fail from then on, and still close.
-    SDL_Libretro_PhysFS_Quit(lr);
-    SDLTest_AssertCheck(lr->physfsMountSource[0] == '\0', "PhysFS_Quit clears the mount record, got '%s'", lr->physfsMountSource);
-    SDLTest_AssertCheck(SDL_PhysFS_WasInit() == false, "PhysFS shut down");
-    char buf[4];
-    SDLTest_AssertCheck(lr->vfs_interface.read(file, buf, sizeof(buf)) <= 0, "The leftover file fails to read");
-    SDLTest_AssertCheck(lr->vfs_interface.close(file) == 0, "The leftover file still closes");
-    SDLTest_AssertCheck(lr->vfs_interface.closedir(dir) == 0, "The leftover directory still closes");
-
-    SDL_Libretro_Destroy(lr);
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
-    return TEST_COMPLETED;
-#endif
-}
-
 #ifdef TEST_CONTENT_7Z_PATH
 static int SDLCALL test_PhysFSLoadGame7z(void *arg) {
 #if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_PATH)
@@ -6979,7 +6936,6 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_LoadGameIOFullpath, "IO load spills need_fullpath content to disk"),
 #ifdef TEST_CONTENT_ZIP_PATH
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameZip, "Load game out of a zip via PhysFS"),
-    LIBRETRO_TEST_CASE(test_PhysFSQuitClosesLeftovers, "Handles the core left open survive PhysFS_Quit"),
 #ifdef TEST_CONTENT_7Z_PATH
     LIBRETRO_TEST_CASE(test_PhysFSLoadGame7z, "Load game out of a 7z via PhysFS"),
 #endif

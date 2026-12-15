@@ -275,8 +275,7 @@ bool SDL_Libretro_PhysFS_Init(SDL_Libretro* lr) {
  * be done with it first. SDL_Libretro_PhysFS_Init() starts it again.
  *
  * Unload the game first, since a game loaded from an archive still reads
- * from the mount. A file the core left open fails to read from then on, and
- * is still closed through the VFS. Safe to call more than once.
+ * from the mount. Safe to call more than once.
  *
  * @param lr the libretro context. NULL is ignored.
  *
@@ -299,14 +298,11 @@ void SDL_Libretro_PhysFS_Quit(SDL_Libretro* lr) {
         lr->vfs_interface.opendir = SDL_Libretro_VFS_Opendir;
     }
 
-    // SDL_PhysFS closes the files behind streams still open, so a handle the
-    // core left open fails rather than reading freed memory.
     if (!SDL_PhysFS_Quit()) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to shut down PhysFS: %s", SDL_GetError());
     }
 
-    // Shutting down unmounts everything, including an archive that a file
-    // left open kept mounted.
+    // Shutting down unmounts everything.
     if (!SDL_PhysFS_WasInit()) {
         lr->physfsMountSource[0] = '\0';
     }
