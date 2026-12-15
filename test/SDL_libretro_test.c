@@ -7059,6 +7059,13 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_Libretro_MenuLoadHotkeys(menuLoad);
         SDLTest_AssertCheck(SDL_Libretro_GetMenuHotkey(menuLoad, SDL_LIBRETRO_MENU_HOTKEY_MENU) == SDLK_UNKNOWN,
             "A config can't put the Menu hotkey on a navigation key");
+        INI_SetString(lrLoad->ini, NULL, "hotkey_menu_gamepad", "");
+        INI_SetString(lrLoad->ini, NULL, "hotkey_quit", "F1");
+        SDL_Libretro_MenuLoadHotkeys(menuLoad);
+        SDLTest_AssertCheck(SDL_Libretro_GetMenuHotkey(menuLoad, SDL_LIBRETRO_MENU_HOTKEY_MENU) == SDLK_F1 &&
+            SDL_Libretro_GetMenuHotkey(menuLoad, SDL_LIBRETRO_MENU_HOTKEY_QUIT) == SDLK_UNKNOWN,
+            "A restored Menu hotkey default takes its key from another hotkey");
+        INI_SetString(lrLoad->ini, NULL, "hotkey_menu_gamepad", "guide");
         INI_SetString(lrLoad->ini, NULL, "hotkey_menu", "F1");
         INI_SetString(lrLoad->ini, NULL, "hotkey_quit", "F1");
         INI_SetString(lrLoad->ini, NULL, "hotkey_fullscreen", "F4");

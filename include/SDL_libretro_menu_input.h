@@ -682,18 +682,6 @@ static void SDL_Libretro_MenuLoadHotkeys(SDL_LibretroMenu* menu) {
             }
         }
     }
-    // A hand-edited config can't put two hotkeys on one key or button. The
-    // Menu hotkey comes first, so it never loses a binding here.
-    for (int i = 0; i < SDL_LIBRETRO_MENU_HOTKEY_COUNT; i++) {
-        for (int j = i + 1; j < SDL_LIBRETRO_MENU_HOTKEY_COUNT; j++) {
-            if (menu->hotkeys[i].key != SDLK_UNKNOWN && menu->hotkeys[j].key == menu->hotkeys[i].key) {
-                menu->hotkeys[j].key = SDLK_UNKNOWN;
-            }
-            if (menu->hotkeys[i].gamepad != NK_GAMEPAD_BUTTON_INVALID && menu->hotkeys[j].gamepad == menu->hotkeys[i].gamepad) {
-                menu->hotkeys[j].gamepad = NK_GAMEPAD_BUTTON_INVALID;
-            }
-        }
-    }
     // A hand-edited config can't lock the user out of the menu, or put its
     // hotkey on a key the menu navigates with.
     SDL_LibretroMenuHotkeyBind* menuBind = &menu->hotkeys[SDL_LIBRETRO_MENU_HOTKEY_MENU];
@@ -703,6 +691,19 @@ static void SDL_Libretro_MenuLoadHotkeys(SDL_LibretroMenu* menu) {
     if (menuBind->key == SDLK_UNKNOWN && menuBind->gamepad == NK_GAMEPAD_BUTTON_INVALID) {
         menuBind->key = SDL_Libretro_MenuHotkeyInfo[SDL_LIBRETRO_MENU_HOTKEY_MENU].key;
         menuBind->gamepad = SDL_Libretro_MenuHotkeyInfo[SDL_LIBRETRO_MENU_HOTKEY_MENU].gamepad;
+    }
+    // A hand-edited config can't put two hotkeys on one key or button. The
+    // Menu hotkey comes first, so it never loses a binding here, including
+    // a default it was just given back.
+    for (int i = 0; i < SDL_LIBRETRO_MENU_HOTKEY_COUNT; i++) {
+        for (int j = i + 1; j < SDL_LIBRETRO_MENU_HOTKEY_COUNT; j++) {
+            if (menu->hotkeys[i].key != SDLK_UNKNOWN && menu->hotkeys[j].key == menu->hotkeys[i].key) {
+                menu->hotkeys[j].key = SDLK_UNKNOWN;
+            }
+            if (menu->hotkeys[i].gamepad != NK_GAMEPAD_BUTTON_INVALID && menu->hotkeys[j].gamepad == menu->hotkeys[i].gamepad) {
+                menu->hotkeys[j].gamepad = NK_GAMEPAD_BUTTON_INVALID;
+            }
+        }
     }
 }
 
