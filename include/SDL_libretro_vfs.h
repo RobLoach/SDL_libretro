@@ -19,14 +19,6 @@
 #define SDL_LIBRETRO_DISABLE_VFS
 #endif
 
-#ifndef SDL_LIBRETRO_DISABLE_VFS
-
-/*
- * SDL_libretro - libretro VFS interface backed by SDL_IOStream
- *
- * Provides GET_VFS_INTERFACE v1–v6.
- */
-
 /**
  * @internal
  * The highest VFS API version the interface provides every callback of.
@@ -42,6 +34,14 @@ static uint32_t SDL_Libretro_VFS_Version(const struct retro_vfs_interface* vfs) 
     if (!vfs->read_at || !vfs->write_at) return 5;
     return 6;
 }
+
+#ifndef SDL_LIBRETRO_DISABLE_VFS
+
+/*
+ * SDL_libretro - libretro VFS interface backed by SDL_IOStream
+ *
+ * Provides GET_VFS_INTERFACE v1–v6.
+ */
 
 // Truncating an open file needs the handle SDL_IOStream is using underneath.
 #if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
