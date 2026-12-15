@@ -570,12 +570,9 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                                 }
                                 tok = nextPipe ? nextPipe + 1 : NULL;
                             }
+                            // The first value is the default.
+                            if (vcount > 0) defaultVal = values[0].value;
                         }
-                        // The first value is the default (terminate it in place). When
-                        // it's empty, InitCoreOption falls back to the first declared value.
-                        char* firstPipe = SDL_strchr(opts, '|');
-                        if (firstPipe) *firstPipe = '\0';
-                        defaultVal = opts;
                     }
                 }
                 // The legacy list has no size limit, but always ends in a NULL value.
