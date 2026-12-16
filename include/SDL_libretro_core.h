@@ -78,19 +78,28 @@ static void SDL_Libretro_ReserveEvents(void) {
  * The first call in a process also reserves the SDL_EVENT_LIBRETRO event range.
  * Gamepads that are already connected are opened when SDL_INIT_GAMEPAD has
  * been initialized; later ones come in through SDL_Libretro_HandleEvent().
- * Only one context can have a core loaded at a time.
  *
- * @returns the new context, or NULL on allocation failure; call SDL_GetError() for more information. Free it with SDL_Libretro_Destroy().
+ * There is one context at a time: libretro callbacks carry no userdata, so
+ * they reach the context through a single global. Destroy the context before
+ * creating another.
+ *
+ * @returns the new context, or NULL when one already exists or on allocation failure; call SDL_GetError() for more information. Free it with SDL_Libretro_Destroy().
  *
  * @see SDL_Libretro_Destroy()
  * @see SDL_Libretro_LoadCore()
  */
 SDL_Libretro* SDL_Libretro_Create(void) {
+    if (SDL_Libretro_active) {
+        SDL_SetError("[SDL_Libretro] A context already exists; destroy it first");
+        return NULL;
+    }
+
     SDL_Libretro* lr = (SDL_Libretro*)SDL_calloc(1, sizeof(SDL_Libretro));
     if (!lr) {
         SDL_SetError("[SDL_Libretro] Failed to allocate context");
         return NULL;
     }
+    SDL_Libretro_active = lr;
 
     SDL_Libretro_ReserveEvents();
 
@@ -176,6 +185,7 @@ void SDL_Libretro_Destroy(SDL_Libretro* lr) {
     SDL_FlushEvents(SDL_EVENT_LIBRETRO, SDL_EVENT_LIBRETRO_LAST);
 
     SDL_free(lr);
+    SDL_Libretro_active = NULL;
 }
 
 /**
@@ -206,7 +216,7 @@ static const char* SDL_Libretro_GetCorePathFromName(const SDL_Libretro* lr, cons
  *
  * @param lr the libretro context.
  * @param core Either the path to the core to load, or a name of the core within the core directory.
- * @returns true when the core was loaded and initialized, false on invalid arguments, when another context already has a core loaded, or when the core fails to load; call SDL_GetError() for more information.
+ * @returns true when the core was loaded and initialized, false on invalid arguments, or when the core fails to load; call SDL_GetError() for more information.
  *
  * @see SDL_Libretro_Create()
  * @see SDL_Libretro_UnloadCore()
@@ -214,11 +224,6 @@ static const char* SDL_Libretro_GetCorePathFromName(const SDL_Libretro* lr, cons
 bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     if (!lr || !core) {
         SDL_SetError("[SDL_Libretro] Invalid arguments");
-        return false;
-    }
-
-    if (SDL_Libretro_active && SDL_Libretro_active != lr) {
-        SDL_SetError("[SDL_Libretro] Another context already has a core loaded");
         return false;
     }
 
@@ -288,8 +293,6 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     // above, so speed does not carry over from a previously loaded core).
     lr->core.speed = 1.0f;
 
-    SDL_Libretro_active = lr;
-
     // Tell the core that we should call our own enviornment callback.
     lr->core.symbols.retro_set_environment(SDL_Libretro_EnvironmentCallback);
 
@@ -353,9 +356,6 @@ void SDL_Libretro_UnloadCore(SDL_Libretro* lr) {
 
     SDL_memset(&lr->core, 0, sizeof(lr->core));
     SDL_Libretro_ResetPortDevices(lr);
-    if (SDL_Libretro_active == lr) {
-        SDL_Libretro_active = NULL;
-    }
     lr->coreGeneration++;
 
     SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core unloaded");

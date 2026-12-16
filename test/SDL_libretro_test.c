@@ -767,18 +767,6 @@ static int SDLCALL test_GamepadEvents(void *arg) {
     SDLTest_AssertCheck(lr->gamepads[2] == NULL && lr->gamepadCount == 2,
         "Repeated add is ignored, got %u", lr->gamepadCount);
 
-    // A context created while gamepads are connected opens them without events.
-    SDL_Libretro* scanned = SDL_Libretro_Create();
-    bool found1 = false, found2 = false;
-    for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
-        if (!scanned->gamepads[i]) continue;
-        if (SDL_GetGamepadID(scanned->gamepads[i]) == jid1) found1 = true;
-        if (SDL_GetGamepadID(scanned->gamepads[i]) == jid2) found2 = true;
-    }
-    SDLTest_AssertCheck(found1 && found2, "Create opens the connected gamepads");
-    SDLTest_AssertCheck(scanned->gamepadCount >= 2, "Create counts the connected gamepads, got %u", scanned->gamepadCount);
-    SDL_Libretro_Destroy(scanned);
-
     // Removing slot 0 leaves slot 1 occupied, so the count stays 2.
     SDL_zero(ev);
     ev.type = SDL_EVENT_GAMEPAD_REMOVED;
@@ -815,6 +803,36 @@ static int SDLCALL test_GamepadEvents(void *arg) {
     return TEST_COMPLETED;
 }
 
+static int SDLCALL test_GamepadScan(void *arg) {
+    (void)arg;
+    SDL_Init(SDL_INIT_GAMEPAD);
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    SDL_JoystickID jid1 = SDL_AttachVirtualJoystick(&desc);
+    SDL_JoystickID jid2 = SDL_AttachVirtualJoystick(&desc);
+    SDLTest_AssertCheck(jid1 != 0 && jid2 != 0, "Attached two virtual gamepads");
+
+    // A context created while gamepads are connected opens them without events.
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    bool found1 = false, found2 = false;
+    for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
+        if (!lr->gamepads[i]) continue;
+        if (SDL_GetGamepadID(lr->gamepads[i]) == jid1) found1 = true;
+        if (SDL_GetGamepadID(lr->gamepads[i]) == jid2) found2 = true;
+    }
+    SDLTest_AssertCheck(found1 && found2, "Create opens the connected gamepads");
+    SDLTest_AssertCheck(lr->gamepadCount >= 2, "Create counts the connected gamepads, got %u", lr->gamepadCount);
+    SDL_Libretro_Destroy(lr);
+
+    SDL_DetachVirtualJoystick(jid1);
+    SDL_DetachVirtualJoystick(jid2);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL test_Options(void *arg) {
     SDL_Libretro* lr = SDL_Libretro_Create();
 
@@ -831,12 +849,10 @@ static int SDLCALL test_Options(void *arg) {
 }
 
 /* Exercises the deprecated RETRO_ENVIRONMENT_SET_VARIABLES path directly, which
-   the test core (v2 only) never triggers. Drives the static env callback by
-   pointing SDL_Libretro_active at a bare context. */
+   the test core (v2 only) never triggers, by driving the static env callback on
+   a context with no core. */
 static int SDLCALL test_SetVariablesLegacy(void *arg) {
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
 
     // Build a variable with more values than the old fixed cap to prove the
     // dynamic parser doesn't truncate. "v0" is the default (first value).
@@ -880,7 +896,6 @@ static int SDLCALL test_SetVariablesLegacy(void *arg) {
 
     SDL_free(big);
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
@@ -957,8 +972,6 @@ static int SDLCALL test_GetOverscan(void *arg) {
 static int SDLCALL test_EnvironmentQueries(void *arg) {
     (void)arg;
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
 
     // Software rendering only: the preference is set, and false tells the
     // core no hardware rendering API can be used.
@@ -981,7 +994,6 @@ static int SDLCALL test_EnvironmentQueries(void *arg) {
     }
 
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
@@ -1072,8 +1084,6 @@ static int SDLCALL test_SerializationQuirks(void *arg) {
 static int SDLCALL test_OptionReregister(void *arg) {
     (void)arg;
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
     bool updated = false;
 
     struct retro_variable first[] = { { "re_opt", "Re; a|b|c" }, { NULL, NULL } };
@@ -1116,7 +1126,6 @@ static int SDLCALL test_OptionReregister(void *arg) {
     SDLTest_AssertCheck(updated == true, "Core told the value changed");
 
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
@@ -1124,8 +1133,6 @@ static int SDLCALL test_OptionReregister(void *arg) {
 static int SDLCALL test_CategoryReregister(void *arg) {
     (void)arg;
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
 
     static struct retro_core_option_v2_category firstCats[] = {
         { "re_cat", "Old Category", "Old info" },
@@ -1160,7 +1167,6 @@ static int SDLCALL test_CategoryReregister(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_AreOptionsDirty(lr) == true, "App told to refresh the category");
 
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
@@ -1169,8 +1175,6 @@ static int SDLCALL test_CategoryReregister(void *arg) {
 static int SDLCALL test_OptionSetReplaced(void *arg) {
     (void)arg;
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
 
     static struct retro_core_option_v2_category firstCats[] = {
         { "set_cat", "Set Category", "Dropped with the first set" },
@@ -1218,15 +1222,12 @@ static int SDLCALL test_OptionSetReplaced(void *arg) {
     SDLTest_AssertCheck(c && SDL_strcmp(c, "c1") == 0, "Remaining variable keeps its value over the new default");
 
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
 /* Language detection, the SetLanguage override, and the *_INTL core option merges. */
 static int SDLCALL test_Language(void *arg) {
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
 
     // Locale mapping.
     SDLTest_AssertCheck(SDL_Libretro_LanguageFromLocale(NULL, NULL) == RETRO_LANGUAGE_ENGLISH, "NULL locale is English");
@@ -1333,15 +1334,12 @@ static int SDLCALL test_Language(void *arg) {
     SDLTest_AssertCheck(usOpt && SDL_strcmp(usOpt->desc, "US Only") == 0, "NULL local uses us text");
 
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
 /* Exercises the perf interface directly through a bare active context. */
 static int SDLCALL test_PerfInterface(void *arg) {
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
 
     struct retro_perf_callback perf = {0};
     SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf), "GET_PERF_INTERFACE succeeds");
@@ -1390,7 +1388,6 @@ static int SDLCALL test_PerfInterface(void *arg) {
     }
 
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
@@ -1859,12 +1856,12 @@ static int SDLCALL test_SaveConfig(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_SaveConfig(lr) == true, "SaveConfig writes the file");
     SDLTest_AssertCheck(SDL_Libretro_SaveConfig(lr) == true, "SaveConfig can be called again");
 
-    // Read it back while the first context is still alive.
-    SDL_Libretro* lr2 = SDL_Libretro_Create();
-    SDLTest_AssertCheck(SDL_Libretro_InitConfigFile(lr2, cfg) == true, "Saved config loads");
-    SDLTest_AssertCheck(SDL_fabsf(SDL_Libretro_GetVolume(lr2) - 0.25f) < 0.001f, "Volume saved before Destroy");
-    SDLTest_AssertCheck(SDL_Libretro_GetFitMode(lr2) == SDL_LIBRETRO_FIT_STRETCH, "Fit mode saved before Destroy");
-    SDL_Libretro_Destroy(lr2);
+    // Read the file back while the context is still alive.
+    SDL_ini* saved = INI_Load(cfg);
+    SDLTest_AssertCheck(saved != NULL, "Saved config loads");
+    SDLTest_AssertCheck(saved && SDL_fabsf(INI_GetFloat(saved, NULL, "volume", 0.0f) - 0.25f) < 0.001f, "Volume saved before Destroy");
+    SDLTest_AssertCheck(saved && INI_GetInt(saved, NULL, "fitmode", -1) == (Sint64)SDL_LIBRETRO_FIT_STRETCH, "Fit mode saved before Destroy");
+    INI_Destroy(saved);
 
 #if defined(TEST_CORE_PATH) && defined(TEST_CONTENT_PATH)
     // Unloading a game saves the core's current options, and leaves them for the core unload.
@@ -1872,11 +1869,10 @@ static int SDLCALL test_SaveConfig(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds");
     SDL_Libretro_SetOptionValue(lr, "test_option_a", "off");
     SDL_Libretro_UnloadGame(lr);
-    lr2 = SDL_Libretro_Create();
-    SDL_Libretro_InitConfigFile(lr2, cfg);
-    const char* saved = lr2->ini ? INI_GetString(lr2->ini, "test_core", "test_option_a", NULL) : NULL;
-    SDLTest_AssertCheck(saved && SDL_strcmp(saved, "off") == 0, "UnloadGame saves the core options");
-    SDL_Libretro_Destroy(lr2);
+    saved = INI_Load(cfg);
+    const char* option = saved ? INI_GetString(saved, "test_core", "test_option_a", NULL) : NULL;
+    SDLTest_AssertCheck(option && SDL_strcmp(option, "off") == 0, "UnloadGame saves the core options");
+    INI_Destroy(saved);
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetOptionValue(lr, "test_option_a"), "off") == 0, "Saving keeps the option value");
 #endif
     SDL_Libretro_Destroy(lr);
@@ -2516,8 +2512,6 @@ static int SDLCALL test_LoadGameSpecial(void *arg) {
 static int SDLCALL test_EnvCopyAllocFailure(void *arg) {
     (void)arg;
     SDL_Libretro* lr = SDL_Libretro_Create();
-    SDL_Libretro* prevActive = SDL_Libretro_active;
-    SDL_Libretro_active = lr;
     bool ok;
 
     // SET_MEMORY_MAPS: the descriptor array is the first allocation.
@@ -2574,7 +2568,6 @@ static int SDLCALL test_EnvCopyAllocFailure(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, overrides) && lr->core.contentInfoOverrideCount == 1, "SET_CONTENT_INFO_OVERRIDE succeeds with memory");
 
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     return TEST_COMPLETED;
 }
 
@@ -5451,10 +5444,8 @@ static int SDLCALL test_EventsUnhandled(void *arg) {
     return TEST_COMPLETED;
 #else
     SDL_Init(SDL_INIT_EVENTS);
-    SDL_Libretro* prevActive = SDL_Libretro_active;
     SDL_Libretro* lr = SDL_Libretro_Create();
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
-    SDL_Libretro_active = lr;
     const Uint32 cameraEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE);
     const Uint32 achievementsEvent = SDL_EVENT_LIBRETRO_ENVIRONMENT(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS);
 
@@ -5494,14 +5485,12 @@ static int SDLCALL test_EventsUnhandled(void *arg) {
     // The next core warns afresh.
     SDL_Libretro_UnloadCore(lr);
     SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
-    SDL_Libretro_active = lr;
     SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &payload);
     SDLTest_AssertCheck(warnings == 3, "The command is warned about again after a reload, got %d", warnings);
 
     SDL_SetLogOutputFunction(prevLog, prevLogData);
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     SDL_Libretro_Destroy(lr);
-    SDL_Libretro_active = prevActive;
     SDL_QuitSubSystem(SDL_INIT_EVENTS);
     return TEST_COMPLETED;
 #endif
@@ -5520,12 +5509,17 @@ static int SDLCALL test_EventRange(void *arg) {
     SDLTest_AssertCheck(first > SDL_EVENT_LIBRETRO_LAST,
         "Registrations after Create come after the libretro range");
 
-    // The range is reserved once per process, not per context.
-    SDL_Libretro* other = SDL_Libretro_Create();
-    const Uint32 second = SDL_RegisterEvents(1);
-    SDLTest_AssertCheck(second == first + 1, "A second context doesn't reserve the range again");
+    // There is one context at a time.
+    SDLTest_AssertCheck(SDL_Libretro_Create() == NULL, "A second context can't be created while one exists");
+    SDLTest_AssertCheck(SDL_strstr(SDL_GetError(), "already exists") != NULL, "The error says why, got '%s'", SDL_GetError());
 
-    SDL_Libretro_Destroy(other);
+    // The range is reserved once per process, not each time a context is created.
+    SDL_Libretro_Destroy(lr);
+    lr = SDL_Libretro_Create();
+    SDLTest_AssertCheck(lr != NULL, "A context can be created again once the first is destroyed");
+    const Uint32 second = SDL_RegisterEvents(1);
+    SDLTest_AssertCheck(second == first + 1, "A new context doesn't reserve the range again");
+
     SDL_Libretro_Destroy(lr);
     return TEST_COMPLETED;
 }
@@ -6661,6 +6655,7 @@ static int SDLCALL test_Menu(void *arg) {
 
         SDL_Libretro_DestroyMenu(menu);
     }
+    SDL_Libretro_Destroy(lr);
 
     // Theme persistence round-trip through the config file.
     SDL_RemovePath("menu_test.cfg");
@@ -6674,11 +6669,10 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_Libretro_SetMenuStyle(menuSave, SDL_LIBRETRO_MENU_STYLE_DRACULA);
         SDL_Libretro_SetMenuOpen(menuSave, false);
         SDLTest_AssertCheck(menuSave->settingsDirty == false && menuSave->configUnsaved == false, "Closing the menu flushes changed settings");
-        SDL_Libretro* lrPeek = SDL_Libretro_Create();
-        SDL_Libretro_InitConfigFile(lrPeek, "menu_test.cfg");
-        SDLTest_AssertCheck(lrPeek->ini != NULL && INI_GetInt(lrPeek->ini, NULL, "menutheme", -1) == (Sint64)SDL_LIBRETRO_MENU_STYLE_DRACULA,
+        SDL_ini* peek = INI_Load("menu_test.cfg");
+        SDLTest_AssertCheck(peek != NULL && INI_GetInt(peek, NULL, "menutheme", -1) == (Sint64)SDL_LIBRETRO_MENU_STYLE_DRACULA,
             "Closing the menu saves the config");
-        SDL_Libretro_Destroy(lrPeek);
+        INI_Destroy(peek);
 
         // UI scale persists like the theme.
         menuSave->uiScaleIndex = 3;
@@ -6765,7 +6759,6 @@ static int SDLCALL test_Menu(void *arg) {
     SDL_Libretro_Destroy(lrLoad);
     SDL_RemovePath("menu_test.cfg");
 
-    SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
@@ -6894,6 +6887,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_DRCDisable,       "Disabling DRC unwinds the ratio nudge"),
     LIBRETRO_TEST_CASE(test_Input,            "Keyboard mapping, virtual buttons, port device"),
     LIBRETRO_TEST_CASE(test_GamepadEvents,    "Gamepad hotplug events update gamepadCount"),
+    LIBRETRO_TEST_CASE(test_GamepadScan, "A new context opens the connected gamepads"),
     LIBRETRO_TEST_CASE(test_Options,          "Core options on empty list"),
     LIBRETRO_TEST_CASE(test_SetVariablesLegacy, "Legacy SET_VARIABLES parsing without truncation"),
     LIBRETRO_TEST_CASE(test_PerfInterface,   "Perf interface CPU features and counters"),

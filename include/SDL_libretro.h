@@ -83,7 +83,7 @@
  * that carry across cores.
  *
  * Treat it as an opaque handle. It is created with SDL_Libretro_Create() and
- * freed with SDL_Libretro_Destroy(). Its fields are only visible in the
+ * freed with SDL_Libretro_Destroy(), and there is one at a time. Its fields are only visible in the
  * translation unit that defines SDL_LIBRETRO_IMPLEMENTATION, and they are
  * implementation details that may change at any time; applications should
  * only use the SDL_Libretro_* functions to read or change its state.
@@ -991,9 +991,10 @@ struct SDL_Libretro {
 
 /**
  * @internal
- * Active context for libretro C callbacks (one per process).
+ * The context, from SDL_Libretro_Create() to SDL_Libretro_Destroy().
  *
- * libretro currently only allows running one core per thread, so that's what we'll target.
+ * libretro callbacks carry no userdata, and a process runs one core, so there
+ * is only ever one context, which the callbacks reach through this.
  */
 static SDL_Libretro* SDL_Libretro_active = NULL;
 
