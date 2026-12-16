@@ -129,9 +129,7 @@ static int SDL_Libretro_PhysFS_VFS_Stat64(const char* path, int64_t* size) {
  * @see SDL_Libretro_PhysFS_VFS_Stat64()
  */
 static int SDL_Libretro_PhysFS_VFS_Stat(const char* path, int32_t* size) {
-    if (!SDL_Libretro_PhysFS_IsMountPath(path) || !SDL_PhysFS_GetPathInfo(path, NULL)) {
-        return SDL_Libretro_VFS_Stat(path, size);
-    }
+    if (!path) return 0;
     int64_t outSize = 0;
     int out = SDL_Libretro_PhysFS_VFS_Stat64(path, &outSize);
     if (size != NULL) {
@@ -152,50 +150,7 @@ static struct retro_vfs_dir_handle* SDL_Libretro_PhysFS_VFS_Opendir(const char* 
     if (!SDL_Libretro_PhysFS_IsMountPath(dir) || !SDL_PhysFS_GetPathInfo(dir, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
         return SDL_Libretro_VFS_Opendir(dir, include_hidden);
     }
-
-    // "*" lists the directory's own entries, without descending.
-    int entryCount = 0;
-    char** entries = SDL_PhysFS_GlobDirectory(dir, "*", 0, &entryCount);
-    if (!entries) return NULL;
-    size_t count = (size_t)entryCount;
-
-    struct retro_vfs_dir_handle* h = (struct retro_vfs_dir_handle*)SDL_calloc(1, sizeof(*h));
-    char** names = count > 0 ? (char**)SDL_calloc(count, sizeof(char*)) : NULL;
-    bool* isDir = count > 0 ? (bool*)SDL_calloc(count, sizeof(bool)) : NULL;
-    if (!h || (count > 0 && (!names || !isDir))) {
-        SDL_free(h);
-        SDL_free(names);
-        SDL_free(isDir);
-        SDL_free(entries);
-        return NULL;
-    }
-
-    size_t stored = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (!include_hidden && entries[i][0] == '.') continue;
-        names[stored] = SDL_strdup(entries[i]);
-        if (!names[stored]) continue;
-        char full[SDL_LIBRETRO_MAX_PATH];
-        SDL_snprintf(full, sizeof(full), "%s/%s", dir, entries[i]);
-        SDL_PathInfo entryInfo;
-        isDir[stored] = SDL_PhysFS_GetPathInfo(full, &entryInfo) && entryInfo.type == SDL_PATHTYPE_DIRECTORY;
-        stored++;
-    }
-    SDL_free(entries);
-
-    h->dir = SDL_strdup(dir);
-    if (!h->dir) {
-        for (size_t i = 0; i < stored; i++) SDL_free(names[i]);
-        SDL_free(names);
-        SDL_free(isDir);
-        SDL_free(h);
-        return NULL;
-    }
-    h->names = names;
-    h->isDir = isDir;
-    h->count = stored;
-    h->index = (size_t)-1; // readdir advances before returning
-    return h;
+    return SDL_Libretro_VFS_OpendirWith(dir, include_hidden, SDL_PhysFS_EnumerateDirectory, SDL_PhysFS_GetPathInfo);
 }
 
 /**

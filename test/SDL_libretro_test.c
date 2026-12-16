@@ -5346,6 +5346,15 @@ static int SDLCALL test_SetVFS(void *arg) {
     SDLTest_AssertCheck(h != NULL && lr->vfs_interface.read(h, buf, 6) == 6 && SDL_memcmp(buf, "SETVFS", 6) == 0,
         "PhysFS VFS opens files outside PhysFS");
     if (h) lr->vfs_interface.close(h);
+    struct retro_vfs_dir_handle* base = lr->vfs_interface.opendir(SDL_GetBasePath(), true);
+    bool baseListed = false;
+    while (base && lr->vfs_interface.readdir(base)) {
+        if (SDL_strcmp(lr->vfs_interface.dirent_get_name(base), "test_set_vfs.vfs") == 0) {
+            baseListed = !lr->vfs_interface.dirent_is_dir(base);
+        }
+    }
+    SDLTest_AssertCheck(baseListed, "PhysFS VFS lists directories outside PhysFS");
+    if (base) lr->vfs_interface.closedir(base);
 
 #ifdef TEST_CONTENT_ZIP_PATH
     // Only the archive mount point is served out of PhysFS: a relative path
@@ -5359,6 +5368,16 @@ static int SDLCALL test_SetVFS(void *arg) {
     SDLTest_AssertCheck(SDL_PhysFS_Mount(TEST_CONTENT_ZIP_PATH, SDL_LIBRETRO_PHYSFS_MOUNT_POINT, true), "Mounted an archive at the mount point");
     SDLTest_AssertCheck((lr->vfs_interface.stat_64(SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/test_content.txt", NULL) & RETRO_VFS_STAT_IS_VALID) != 0, "VFS stat sees the mount point");
     SDLTest_AssertCheck((lr->vfs_interface.stat_64(SDL_LIBRETRO_PHYSFS_MOUNT_POINT, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0, "VFS stat sees the mount point itself");
+    struct retro_vfs_dir_handle* dir = lr->vfs_interface.opendir(SDL_LIBRETRO_PHYSFS_MOUNT_POINT, true);
+    SDLTest_AssertCheck(dir != NULL, "VFS opendir lists the mount point");
+    bool listed = false;
+    while (dir && lr->vfs_interface.readdir(dir)) {
+        if (SDL_strcmp(lr->vfs_interface.dirent_get_name(dir), "test_content.txt") == 0) {
+            listed = !lr->vfs_interface.dirent_is_dir(dir);
+        }
+    }
+    SDLTest_AssertCheck(listed, "VFS readdir lists the archive's file");
+    if (dir) lr->vfs_interface.closedir(dir);
     SDL_PhysFS_Unmount(TEST_CONTENT_ZIP_PATH);
 #endif
 

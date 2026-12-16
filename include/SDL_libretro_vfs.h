@@ -375,15 +375,14 @@ typedef struct {
     bool* isDir;
     size_t count;
     size_t capacity;
-    const char* dirPath;
     bool includeHidden;
+    bool (SDLCALL *getPathInfo)(const char* path, SDL_PathInfo* info);
 } SDL_Libretro_DirCollect;
 
 /**
  * @internal
  */
-static SDL_EnumerationResult SDL_Libretro_DirCallback(void* userdata, const char* dirname, const char* fname) {
-    (void)dirname;
+static SDL_EnumerationResult SDLCALL SDL_Libretro_DirCallback(void* userdata, const char* dirname, const char* fname) {
     SDL_Libretro_DirCollect* ctx = (SDL_Libretro_DirCollect*)userdata;
     if (!ctx->includeHidden && fname[0] == '.') return SDL_ENUM_CONTINUE;
 
@@ -403,25 +402,29 @@ static SDL_EnumerationResult SDL_Libretro_DirCallback(void* userdata, const char
 
     /* Determine if entry is a directory. */
     char fullpath[SDL_LIBRETRO_MAX_PATH];
-    SDL_snprintf(fullpath, sizeof(fullpath), "%s/%s", ctx->dirPath, fname);
+    SDL_snprintf(fullpath, sizeof(fullpath), "%s%s", dirname, fname);
     SDL_PathInfo info;
-    ctx->isDir[ctx->count] = SDL_GetPathInfo(fullpath, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+    ctx->isDir[ctx->count] = ctx->getPathInfo(fullpath, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
     ctx->count++;
     return SDL_ENUM_CONTINUE;
 }
 
 /**
  * @internal
+ * List a directory into a VFS directory handle, with the given file system's
+ * enumerate and path info functions, so PhysFS can share it.
  */
-static struct retro_vfs_dir_handle* SDL_Libretro_VFS_Opendir(const char* dir, bool include_hidden) {
+static struct retro_vfs_dir_handle* SDL_Libretro_VFS_OpendirWith(const char* dir, bool include_hidden,
+    bool (SDLCALL *enumerate)(const char* path, SDL_EnumerateDirectoryCallback callback, void* userdata),
+    bool (SDLCALL *getPathInfo)(const char* path, SDL_PathInfo* info)) {
     if (!dir) return NULL;
 
     SDL_Libretro_DirCollect ctx;
     SDL_memset(&ctx, 0, sizeof(ctx));
-    ctx.dirPath = dir;
     ctx.includeHidden = include_hidden;
+    ctx.getPathInfo = getPathInfo;
 
-    if (!SDL_EnumerateDirectory(dir, SDL_Libretro_DirCallback, &ctx)) {
+    if (!enumerate(dir, SDL_Libretro_DirCallback, &ctx)) {
         // Free partial results on failure.
         for (size_t i = 0; i < ctx.count; i++) SDL_free(ctx.names[i]);
         SDL_free(ctx.names);
@@ -449,6 +452,13 @@ static struct retro_vfs_dir_handle* SDL_Libretro_VFS_Opendir(const char* dir, bo
     h->count = ctx.count;
     h->index = (size_t)-1; // readdir advances before returning
     return h;
+}
+
+/**
+ * @internal
+ */
+static struct retro_vfs_dir_handle* SDL_Libretro_VFS_Opendir(const char* dir, bool include_hidden) {
+    return SDL_Libretro_VFS_OpendirWith(dir, include_hidden, SDL_EnumerateDirectory, SDL_GetPathInfo);
 }
 
 /**
