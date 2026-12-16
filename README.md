@@ -86,7 +86,7 @@ See [Building](docs/building.md) for more, including Emscripten.
 
 ## Limitations
 
-- Only one `SDL_Libretro` context can have a core loaded at a time, as libretro callbacks reach it through a single global. The API isn't thread-safe; use it from the main thread.
+- There is one `SDL_Libretro` context at a time, as libretro callbacks reach it through a single global: destroy it before creating another. The API isn't thread-safe; use it from the main thread.
 - Web builds don't persist saves between visits ([#222](https://github.com/RobLoach/SDL_libretro/issues/222)).
 - Hardware rendering (`RETRO_ENVIRONMENT_SET_HW_RENDER`) is unsupported, so cores need software rendering ([#14](https://github.com/RobLoach/SDL_libretro/issues/14)).
 
