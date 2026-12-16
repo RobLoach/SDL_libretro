@@ -3552,15 +3552,13 @@ static int SDLCALL test_PhysFSBlockExtractLibrary(void *arg) {
 #endif
 }
 
-/* An application VFS that counts its open() and size() calls. */
+/* An application VFS with its own open() and size(), counting opens. */
 static int test_appVFSOpenCalls = 0;
-static int test_appVFSSizeCalls = 0;
 static struct retro_vfs_file_handle* test_AppVFSOpen(const char* path, unsigned mode, unsigned hints) {
     test_appVFSOpenCalls++;
     return SDL_Libretro_VFS_Open(path, mode, hints);
 }
 static int64_t test_AppVFSSize(struct retro_vfs_file_handle* stream) {
-    test_appVFSSizeCalls++;
     return SDL_Libretro_VFS_Size(stream);
 }
 
