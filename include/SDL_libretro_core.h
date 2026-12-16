@@ -129,6 +129,14 @@ SDL_Libretro* SDL_Libretro_Create(void) {
     // Gamepads connected before the context existed won't send an added event.
     SDL_Libretro_ScanGamepads(lr);
 
+#if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
+    // PhysFS runs for as long as the context does, so archives can be checked
+    // and mounted at any point. Without it, archives load as plain files.
+    if (!SDL_Libretro_PhysFS_Init(lr)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to initialize PhysFS: %s", SDL_GetError());
+    }
+#endif
+
     return lr;
 }
 
@@ -149,7 +157,7 @@ void SDL_Libretro_Destroy(SDL_Libretro* lr) {
     SDL_Libretro_UnloadGame(lr);
     SDL_Libretro_UnloadCore(lr);
 
-    // Tear down PhysFS if it was initialized.
+    // Unmount any archive, restore the VFS, and shut PhysFS down.
     SDL_Libretro_PhysFS_Quit(lr);
 
     for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
