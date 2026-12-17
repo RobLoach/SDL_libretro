@@ -17,11 +17,26 @@
 static void SDL_Libretro_MenuCoreChoiceClicked(SDL_LibretroMenu* menu, void* userdata) {
     const SDL_Libretro_CoreInfo* info = (const SDL_Libretro_CoreInfo*)userdata;
 
-    SDL_Libretro_UnloadCore(menu->lr);
-    if (!SDL_Libretro_LoadCore(menu->lr, info->path)) {
-        SDL_Log("Failed to load core: %s", SDL_GetError());
-        nk_console_show_message(menu->console, "Failed to load core");
+    // Check what can be checked before unloading anything, so a choice that's
+    // bound to fail leaves the running game alone.
+    if (!SDL_Libretro_MenuCoreInstalled(info)) {
+        SDL_Log("Core library not found: %s", info->path);
+        nk_console_show_message(menu->console, "Core not found");
         return;
+    }
+    if (!SDL_Libretro_ContentExists(menu->lr, menu->pendingGamePath)) {
+        SDL_Libretro_MenuShowLoadError(menu, "File not found: %s", menu->pendingGamePath);
+        return;
+    }
+
+    // The loaded core stays when it's the one chosen.
+    if (!SDL_Libretro_MenuCoreIsLoaded(menu, info)) {
+        SDL_Libretro_UnloadCore(menu->lr);
+        if (!SDL_Libretro_LoadCore(menu->lr, info->path)) {
+            SDL_Log("Failed to load core: %s", SDL_GetError());
+            nk_console_show_message(menu->console, "Failed to load core");
+            return;
+        }
     }
     if (SDL_Libretro_MenuLoadGameNow(menu, menu->pendingGamePath)) {
         // Leave the picker so the next open starts at the top level.
@@ -57,27 +72,28 @@ static void SDL_Libretro_MenuBuildCorePicker(SDL_LibretroMenu* menu) {
 
 /**
  * @internal
- * Append a formatted line to the About text arena and add a label for it.
- * Lines that no longer fit are dropped.
+ * Frees an About line along with its label.
+ */
+static void SDL_Libretro_MenuAboutLineFree(nk_console* widget, void* user_data) {
+    (void)widget;
+    SDL_free(user_data);
+}
+
+/**
+ * @internal
+ * Add a label with a formatted line to the About page. The label owns the
+ * text, which lasts until the page's next rebuild.
  */
 static void SDL_Libretro_MenuAboutLine(SDL_LibretroMenu* menu, const char* format, ...) {
-    char* line = menu->aboutText + menu->aboutTextLength;
-    size_t available = sizeof(menu->aboutText) - menu->aboutTextLength;
-    if (available < 2) {
-        return;
-    }
+    char* line = NULL;
     va_list args;
     va_start(args, format);
-    int written = SDL_vsnprintf(line, available, format, args);
+    int written = SDL_vasprintf(&line, format, args);
     va_end(args);
     if (written < 0) {
         return;
     }
-    if ((size_t)written >= available) {
-        written = (int)available - 1;
-    }
-    menu->aboutTextLength += (size_t)written + 1;
-    nk_console_label(menu->aboutButton, line);
+    nk_console_add_event_handler(nk_console_label(menu->aboutButton, line), NK_CONSOLE_EVENT_DESTROYED, NULL, line, &SDL_Libretro_MenuAboutLineFree);
 }
 
 /**
@@ -89,7 +105,6 @@ static void SDL_Libretro_MenuBuildAbout(SDL_LibretroMenu* menu) {
     SDL_Libretro* lr = menu->lr;
 
     nk_console_free_children(menu->aboutButton);
-    menu->aboutTextLength = 0;
 
     // Frontend
     const char* rendererName = SDL_GetRendererName(lr->renderer);
@@ -132,11 +147,11 @@ static void SDL_Libretro_MenuBuildAbout(SDL_LibretroMenu* menu) {
     // without its core library beside it doesn't count.
     unsigned availableCores = 0;
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
-        availableCores += SDL_GetPathInfo(lr->coreLibrary[i].path, NULL) ? 1 : 0;
+        availableCores += SDL_Libretro_MenuCoreInstalled(&lr->coreLibrary[i]) ? 1 : 0;
     }
     SDL_Libretro_MenuAboutLine(menu, "Available Cores: %u", availableCores);
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
-        if (SDL_GetPathInfo(lr->coreLibrary[i].path, NULL)) {
+        if (SDL_Libretro_MenuCoreInstalled(&lr->coreLibrary[i])) {
             SDL_Libretro_MenuAboutLine(menu, "  %s", lr->coreLibrary[i].corename);
         }
     }

@@ -223,6 +223,7 @@ typedef struct SDL_LibretroMenuOptionState {
     int selected; /**< Selected combobox entry. */
     nk_bool checked; /**< Checkbox state for boolean options. */
     char* displayList; /**< Pipe-separated labels backing the combobox; owned. */
+    nk_console* widget; /**< The option's widget, or NULL while it isn't shown. */
 } SDL_LibretroMenuOptionState;
 
 /**
@@ -395,11 +396,8 @@ struct SDL_LibretroMenu {
     char browseDirBuffer[SDL_LIBRETRO_MAX_PATH];
     char usernameBuffer[64];
 
-    // About page, rebuilt each time it opens. The labels read the arena
-    // lazily, so it must stay allocated for as long as the menu.
+    // About page, rebuilt each time it opens.
     nk_console* aboutButton;
-    char aboutText[4096]; /**< Packed NUL-separated label lines. */
-    size_t aboutTextLength;
 };
 
 // The main page's actions: Resume, Load Game, the save states, Screenshot
@@ -899,9 +897,9 @@ static void SDL_Libretro_MenuAppendExtensions(char* filter, size_t filterSize, c
 
 /**
  * @internal
- * Build the file filter for the content the scanned cores (and the loaded
- * core) can open, plus the archives PhysFS can mount, e.g. ".gb;.GB;.zip;.ZIP".
- * Empty when there's nothing to filter against.
+ * Build the file filter for the content the installed scanned cores (and the
+ * loaded core) can open, plus the archives PhysFS can mount, e.g.
+ * ".gb;.GB;.zip;.ZIP". Empty when there's nothing to filter against.
  *
  * @return a filter to SDL_free(), or NULL on allocation failure.
  */
@@ -933,8 +931,11 @@ static char* SDL_Libretro_MenuBuildLoadGameFilter(SDL_LibretroMenu* menu) {
         SDL_free(archiveExtensions);
         return NULL;
     }
+    // A core that isn't installed can't open anything.
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
-        SDL_Libretro_MenuAppendExtensions(filter, filterSize, lr->coreLibrary[i].supported_extensions);
+        if (SDL_Libretro_MenuCoreInstalled(&lr->coreLibrary[i])) {
+            SDL_Libretro_MenuAppendExtensions(filter, filterSize, lr->coreLibrary[i].supported_extensions);
+        }
     }
     SDL_Libretro_MenuAppendExtensions(filter, filterSize, coreExtensions);
     SDL_Libretro_MenuAppendExtensions(filter, filterSize, archiveExtensions);
@@ -1640,7 +1641,15 @@ static void SDL_Libretro_MenuRebuildCoreMenus(SDL_LibretroMenu* menu, bool justO
     if (justOpened && SDL_Libretro_UpdateOptionVisibility(lr)) {
         SDL_Libretro_AreOptionsDirty(lr);
     }
+    // A rebuild while the menu is open keeps the user on the option they're
+    // on, by index, as long as it's still the same option set.
+    int focusedOption = justOpened || coreChanged || countChanged ? -1 : SDL_Libretro_MenuFocusedOption(menu);
     SDL_Libretro_MenuBuildOptions(menu);
+    if (focusedOption >= 0 && (unsigned)focusedOption < menu->optionStateCount && menu->optionStates[focusedOption].widget != NULL) {
+        nk_console* widget = menu->optionStates[focusedOption].widget;
+        nk_console_set_active_widget(widget);
+        nk_console_set_active_parent(widget->parent);
+    }
     SDL_Libretro_MenuBuildControllers(menu);
     SDL_Libretro_MenuBuildDisks(menu);
     // Not core-derived, but gamepads can come and go while the menu is
@@ -1811,11 +1820,13 @@ void SDL_Libretro_UpdateMenu(SDL_LibretroMenu* menu) {
     if (justOpened) {
         SDL_Libretro_MenuSyncSettings(menu);
         SDL_Libretro_MenuSyncSettingsBuffers(menu);
-        SDL_Libretro_MenuSyncKeyBinds(menu);
-        SDL_Libretro_MenuSyncPadBinds(menu);
         SDL_Libretro_MenuSyncHotkeyBinds(menu);
     }
     SDL_Libretro_MenuApplyHotkeyTimeouts(menu);
+    // A capture prompt that times out clears its widget without a CHANGED
+    // event, so keep the binding pages showing the real bindings.
+    SDL_Libretro_MenuSyncKeyBinds(menu);
+    SDL_Libretro_MenuSyncPadBinds(menu);
 
     // Flush changed menu settings into the config, so a save from elsewhere
     // (e.g. a game unloading) has them.
