@@ -177,8 +177,10 @@ SDL_LibretroMenuStyle SDL_Libretro_GetMenuStyle(const SDL_LibretroMenu* menu) {
  * @param hotkey the hotkey to bind; must be below SDL_LIBRETRO_MENU_HOTKEY_COUNT.
  * @param key the key to bind, or SDLK_UNKNOWN to unbind it.
  * @returns true on success, false when menu is NULL, hotkey is out of range,
- *          or the Menu hotkey would be left with neither a key nor a gamepad
- *          button; call SDL_GetError() for more information.
+ *          the Menu hotkey would be left with neither a key nor a gamepad
+ *          button, or it would take a key the menu navigates with (the arrow
+ *          keys, Enter, Escape and Shift); call SDL_GetError() for more
+ *          information.
  *
  * @see SDL_Libretro_GetMenuHotkey()
  * @see SDL_Libretro_SetMenuHotkeyButton()
