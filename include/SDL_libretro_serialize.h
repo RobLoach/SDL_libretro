@@ -605,7 +605,14 @@ bool SDL_Libretro_LoadMemory(SDL_Libretro* lr, unsigned memoryType, const char* 
  * (see SDL_Libretro_GetSavePath()) once a game loads, before it first runs,
  * and written back there before the game unloads: from
  * SDL_Libretro_UnloadGame(), loading other content, unloading the core, or
- * SDL_Libretro_Destroy(). Disabled by default.
+ * SDL_Libretro_Destroy(). SRAM that hasn't changed since it was loaded or
+ * last saved isn't rewritten. Disabled by default.
+ *
+ * An existing file that wasn't loaded in full is copied to
+ * "<content name>.srm.bak" before the first save replaces it: one that
+ * couldn't be read, is larger than the core's SRAM, or was there when this
+ * was enabled with a game already loaded. If that copy fails, SRAM isn't
+ * saved. A backup that's already there is kept rather than replaced.
  *
  * @param lr the libretro context.
  * @param enabled true to load and save SRAM automatically.
@@ -700,14 +707,53 @@ static size_t SDL_Libretro_GetSaveLoadPath(const SDL_Libretro* lr, const char* e
 /**
  * @internal
  * Load the game's SRAM file, if SRAM auto-save is on and there is one.
+ *
+ * An older save loaded from SDL_Libretro_GetSaveLoadPath()'s fallback is
+ * never written to, so it needs no backup even when it didn't load in full.
  */
 static void SDL_Libretro_AutoLoadSRAM(SDL_Libretro* lr) {
     char path[SDL_LIBRETRO_MAX_PATH];
-    if (!lr->sramAutoSave) return;
-    if (SDL_Libretro_GetSaveLoadPath(lr, ".srm", path, sizeof(path)) != 0 && SDL_GetPathInfo(path, NULL) && !SDL_Libretro_LoadSRAM(lr, path)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to load SRAM: %s", SDL_GetError());
+    SDL_PathInfo info;
+    size_t size = 0;
+    lr->core.sramUnloaded = true;
+    if (lr->sramAutoSave && SDL_Libretro_GetSaveLoadPath(lr, ".srm", path, sizeof(path)) != 0) {
+        if (!SDL_GetPathInfo(path, &info)) {
+            lr->core.sramUnloaded = false;
+        }
+        else if (!SDL_Libretro_LoadSRAM(lr, path)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to load SRAM: %s", SDL_GetError());
+        }
+        else {
+            // A file larger than the core's SRAM only loaded in part.
+            SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+            lr->core.sramUnloaded = info.size > (Uint64)size;
+        }
     }
     SDL_Libretro_MarkSRAMSaved(lr);
+}
+
+/**
+ * @internal
+ * Copy an SRAM file that wasn't loaded in full to "<path>.bak", before it's
+ * replaced. An earlier backup is kept, as the older save.
+ *
+ * @returns true when the file is safe to write over.
+ */
+static bool SDL_Libretro_BackupSRAMFile(const char* path) {
+    char backup[SDL_LIBRETRO_MAX_PATH];
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(path, NULL)) return true;
+    if ((size_t)SDL_snprintf(backup, sizeof(backup), "%s.bak", path) >= sizeof(backup)) {
+        return SDL_SetError("[SDL_Libretro] Save path is too long: %s", path);
+    }
+    if (SDL_GetPathInfo(backup, &info) && info.type == SDL_PATHTYPE_FILE) return true;
+    if (!SDL_CopyFile(path, backup)) {
+        // A partial copy would be kept as the backup from then on.
+        SDL_RemovePath(backup);
+        return false;
+    }
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] SRAM file %s wasn't loaded in full; kept a copy at %s", path, backup);
+    return true;
 }
 
 /**
@@ -717,10 +763,17 @@ static void SDL_Libretro_AutoLoadSRAM(SDL_Libretro* lr) {
 static void SDL_Libretro_AutoSaveSRAM(SDL_Libretro* lr) {
     char path[SDL_LIBRETRO_MAX_PATH];
     if (!lr->sramAutoSave || !lr->core.gameLoaded || SDL_Libretro_GetSavePath(lr, ".srm", path, sizeof(path)) == 0) return;
+    // A save that fails is retried after the next interval, not every update.
+    lr->core.sramSavedNS = SDL_LIBRETRO_GET_TICKS_NS();
+    if (lr->core.sramUnloaded && !SDL_Libretro_BackupSRAMFile(path)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Not saving SRAM over a file that wasn't loaded: %s", SDL_GetError());
+        return;
+    }
     if (!SDL_Libretro_SaveSRAM(lr, path)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to save SRAM: %s", SDL_GetError());
         return;
     }
+    lr->core.sramUnloaded = false;
     SDL_Libretro_MarkSRAMSaved(lr);
 }
 
