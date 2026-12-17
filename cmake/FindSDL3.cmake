@@ -2,7 +2,8 @@
 # https://github.com/libsdl-org/SDL
 #
 # Uses SDL3 if it's already a target (e.g. a parent project added it) or an
-# installed SDL3 package is found; otherwise fetches and builds a static SDL3.
+# installed SDL3 package of at least the requested version is found;
+# otherwise fetches and builds a static SDL3.
 
 if(TARGET SDL3::SDL3)
     set(SDL3_FOUND TRUE)
@@ -11,7 +12,7 @@ endif()
 
 # CONFIG mode only looks for SDL3Config.cmake, so this doesn't recurse into
 # this find module.
-find_package(SDL3 CONFIG QUIET)
+find_package(SDL3 ${SDL3_FIND_VERSION} CONFIG QUIET)
 if(SDL3_FOUND)
     return()
 endif()

@@ -1,6 +1,6 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
-find_dependency(SDL3)
+find_dependency(SDL3 3.4)
 include("${CMAKE_CURRENT_LIST_DIR}/SDL_libretroTargets.cmake")
 
 # SDL3 is attached here rather than baked into the export because the
