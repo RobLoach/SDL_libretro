@@ -6029,6 +6029,49 @@ static int SDLCALL test_Menu(void *arg) {
         event.type = SDL_EVENT_QUIT;
         SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menu, &event) == false, "Quit passes through an open menu");
 
+        // Only input is swallowed: everything else an application may need
+        // still reaches it while the menu is open.
+        static const Uint32 passedThrough[] = {
+            SDL_EVENT_TERMINATING, SDL_EVENT_WILL_ENTER_BACKGROUND, SDL_EVENT_DID_ENTER_FOREGROUND,
+            SDL_EVENT_DISPLAY_ADDED, SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_KEYMAP_CHANGED,
+            SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_JOYSTICK_REMOVED, SDL_EVENT_CLIPBOARD_UPDATE,
+            SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_TEXT, SDL_EVENT_AUDIO_DEVICE_ADDED,
+            SDL_EVENT_RENDER_TARGETS_RESET, SDL_EVENT_RENDER_DEVICE_RESET
+        };
+        for (size_t i = 0; i < SDL_arraysize(passedThrough); i++) {
+            SDL_zero(event);
+            event.type = passedThrough[i];
+            SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menu, &event) == false,
+                "Non-input event 0x%x passes through an open menu", (unsigned)passedThrough[i]);
+        }
+        static const Uint32 swallowed[] = {
+            SDL_EVENT_TEXT_INPUT, SDL_EVENT_MOUSE_WHEEL, SDL_EVENT_GAMEPAD_AXIS_MOTION,
+            SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_MOTION, SDL_EVENT_PEN_MOTION
+        };
+        for (size_t i = 0; i < SDL_arraysize(swallowed); i++) {
+            SDL_zero(event);
+            event.type = swallowed[i];
+            if (swallowed[i] == SDL_EVENT_TEXT_INPUT) {
+                event.text.text = "";
+            }
+            SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menu, &event) == true,
+                "Input event 0x%x is swallowed by an open menu", (unsigned)swallowed[i]);
+        }
+
+        // The application's render scale survives the menu's events and frames.
+        {
+            float scaleX = 0.0f, scaleY = 0.0f;
+            SDL_SetRenderScale(renderer, 3.0f, 1.5f);
+            SDL_Libretro_HandleMenuEvent(menu, &motion);
+            SDL_GetRenderScale(renderer, &scaleX, &scaleY);
+            SDLTest_AssertCheck(scaleX == 3.0f && scaleY == 1.5f, "Handling an event restores the render scale, got %f x %f", scaleX, scaleY);
+            SDL_Libretro_UpdateMenu(menu);
+            SDL_Libretro_RenderMenu(menu);
+            SDL_GetRenderScale(renderer, &scaleX, &scaleY);
+            SDLTest_AssertCheck(scaleX == 3.0f && scaleY == 1.5f, "Rendering the menu restores the render scale, got %f x %f", scaleX, scaleY);
+            SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+        }
+
         // The toggle key closes it and both its edges are consumed; the
         // press alone doesn't toggle.
         SDL_zero(event);
@@ -6083,14 +6126,22 @@ static int SDLCALL test_Menu(void *arg) {
             "OPTIONS_CHANGED passes through the menu");
         SDLTest_AssertCheck(menu->optionsStale == true, "An outside option change marks the core pages stale");
 
-        // The menu's own writes consume the dirty flag as they happen, so
-        // the event they queue doesn't churn the pages under the cursor.
+        SDLTest_AssertCheck(SDL_Libretro_AreOptionsDirty(lr) == true,
+            "The menu noticing a change leaves the dirty flag for the application");
+
+        // The menu's own writes record the revision as they happen, so the
+        // event they queue doesn't churn the pages under the cursor, and the
+        // application still finds the options dirty.
         SDL_Libretro_ResetAllOptions(lr);
-        SDL_Libretro_AreOptionsDirty(lr); // consumed, as SDL_Libretro_MenuOptionWritten() does
+        SDL_Libretro_MenuOptionWritten(menu);
         menu->optionsStale = false;
         SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menu, &event) == false,
             "OPTIONS_CHANGED still passes through after a menu write");
         SDLTest_AssertCheck(menu->optionsStale == false, "The menu's own writes don't re-stale the pages");
+        SDLTest_AssertCheck(SDL_Libretro_AreOptionsDirty(lr) == true,
+            "The menu's own writes leave the dirty flag for the application");
+        SDLTest_AssertCheck(SDL_Libretro_AreOptionsDirty(lr) == false, "The application's check clears the dirty flag");
+        menu->settingsDirty = false;
         SDL_FlushEvent(SDL_EVENT_LIBRETRO_OPTIONS_CHANGED);
 
         // Application-added entries fire their callbacks and keep Quit last.
@@ -6314,6 +6365,23 @@ static int SDLCALL test_Menu(void *arg) {
             "Volume Up while muted unmutes, got %f", SDL_Libretro_GetVolume(lr));
         SDLTest_AssertCheck(menu->volumePercent == (int)(SDL_Libretro_GetVolume(lr) * 100.0f + 0.5f),
             "Volume Up while muted keeps the slider in sync, got %d", menu->volumePercent);
+
+        // Muting at silence unmutes back to silence, not to full volume.
+        SDL_Libretro_SetVolume(lr, 0.0f);
+        menu->muteChecked = nk_true;
+        SDL_Libretro_MenuMuteChanged(menu, NULL);
+        menu->muteChecked = nk_false;
+        SDL_Libretro_MenuMuteChanged(menu, NULL);
+        SDLTest_AssertCheck(SDL_Libretro_GetVolume(lr) == 0.0f, "Unmuting restores a zero pre-mute volume, got %f", SDL_Libretro_GetVolume(lr));
+
+        // Moving the Volume control while muted ends mute at the chosen level.
+        SDL_Libretro_SetVolume(lr, 0.8f);
+        menu->muteChecked = nk_true;
+        SDL_Libretro_MenuMuteChanged(menu, NULL);
+        menu->volumePercent = 30;
+        SDL_Libretro_MenuVolumeChanged(NULL, menu);
+        SDLTest_AssertCheck(menu->muteChecked == nk_false && SDL_fabsf(SDL_Libretro_GetVolume(lr) - 0.3f) < 0.001f,
+            "The Volume control clears mute, got %f", SDL_Libretro_GetVolume(lr));
         SDL_Libretro_SetVolume(lr, 1.0f);
 
         // Letting go of Fast Forward restores the app's own speed.
@@ -6639,6 +6707,33 @@ static int SDLCALL test_Menu(void *arg) {
             "The Load Game filter lists every archive type PhysFS can mount");
 #endif
         test_RemoveCoreDir(filterCoreDir);
+
+        // Committing a Settings field applies only that field: with the
+        // scanned directory gone, a rescan would empty the core library.
+        {
+            unsigned scanned = lr->coreLibraryCount;
+            char previousUsername[64];
+            SDL_strlcpy(previousUsername, SDL_Libretro_GetUsername(lr), sizeof(previousUsername));
+            SDL_Libretro_MenuSyncSettingsBuffers(menu);
+            menu->settingsDirty = false;
+            SDL_Libretro_MenuSettingChanged(NULL, menu);
+            SDLTest_AssertCheck(menu->settingsDirty == false, "Committing unchanged settings saves nothing");
+            SDL_strlcpy(menu->usernameBuffer, "tester", sizeof(menu->usernameBuffer));
+            SDL_Libretro_MenuSettingChanged(NULL, menu);
+            SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetUsername(lr), "tester") == 0 && menu->settingsDirty == true,
+                "Committing the Username applies and saves it");
+            SDLTest_AssertCheck(scanned > 0 && lr->coreLibraryCount == scanned,
+                "Committing the Username doesn't rescan the cores, got %u of %u", lr->coreLibraryCount, scanned);
+
+            // A changed core directory does rescan, dropping stale candidates.
+            menu->coreChoicesCount = 1;
+            SDL_strlcpy(menu->coreDirBuffer, "/tmp/sdl_libretro_no_cores", sizeof(menu->coreDirBuffer));
+            SDL_Libretro_MenuSettingChanged(NULL, menu);
+            SDLTest_AssertCheck(lr->coreLibraryCount == 0 && menu->coreChoicesCount == 0,
+                "Committing a new core directory rescans and drops the old candidates");
+            SDL_Libretro_SetUsername(lr, previousUsername);
+            menu->settingsDirty = false;
+        }
         SDL_Libretro_SetCoreDirectory(lr, previousCoreDir);
         SDL_Libretro_MenuUpdateLoadGameFilter(menu);
 #endif
@@ -6683,6 +6778,25 @@ static int SDLCALL test_Menu(void *arg) {
     SDL_Libretro_SetRenderer(lrSave, renderer);
     SDL_LibretroMenu* menuSave = SDL_Libretro_CreateMenu(lrSave);
     if (menuSave != NULL) {
+        SDLTest_AssertCheck(menuSave->settingsDirty == false, "Creating a menu leaves nothing to save");
+
+        // The fullscreen preference saved is the one asked for, even before
+        // the window follows; a change made outside the menu is picked up
+        // from the window's events.
+        menuSave->fullscreenChecked = nk_true;
+        SDL_Libretro_MenuSyncSettings(menuSave);
+        SDL_Libretro_MenuSaveState(menuSave);
+        SDLTest_AssertCheck(INI_GetBoolean(lrSave->ini, NULL, "menufullscreen", false) == true,
+            "A fullscreen request is saved as asked");
+        SDL_Event left;
+        SDL_zero(left);
+        left.type = SDL_EVENT_WINDOW_LEAVE_FULLSCREEN;
+        left.window.windowID = SDL_GetWindowID(lrSave->window);
+        SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menuSave, &left) == false, "Fullscreen window events pass through");
+        SDL_Libretro_MenuSaveState(menuSave);
+        SDLTest_AssertCheck(INI_GetBoolean(lrSave->ini, NULL, "menufullscreen", true) == false,
+            "Leaving fullscreen outside the menu is saved");
+
         // Closing the menu after a change writes the config straight away.
         SDL_Libretro_SetMenuOpen(menuSave, true);
         SDL_Libretro_SetMenuStyle(menuSave, SDL_LIBRETRO_MENU_STYLE_DRACULA);

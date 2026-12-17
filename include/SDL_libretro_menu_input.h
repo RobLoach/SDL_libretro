@@ -516,7 +516,7 @@ static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuH
             SDL_Libretro_MenuMuteChanged(menu, NULL);
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_FULLSCREEN:
-            menu->fullscreenChecked = (nk_bool)((SDL_GetWindowFlags(lr->window) & SDL_WINDOW_FULLSCREEN) == 0);
+            menu->fullscreenChecked = (nk_bool)!menu->fullscreenChecked;
             SDL_Libretro_MenuFullscreenChanged(menu, NULL);
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_RESET:
