@@ -172,9 +172,9 @@ static bool SDL_Libretro_RewindDecodeDelta(const unsigned char* delta, size_t de
 
 /**
  * @internal
- * Allocate the rewind buffers for the loaded game's current serialize size.
+ * Allocate the rewind buffers for the loaded game's current serialize size, or resize them when that size changed.
  *
- * Leaves the rewind settings alone, so a failure can be retried later.
+ * Any recorded history is dropped, as it is sized to the old state. A core that reports no state size yet can be retried later. An allocation failure turns rewind off, as SDL_Libretro_RewindCapture() would otherwise retry it on every capture.
  *
  * @returns true on success, false when the core reports no state size or on allocation failure.
  */
@@ -185,15 +185,17 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
         return false;
     }
 
+    // The entry table only depends on the snapshot count, so a resize keeps it.
+    bool resize = (lr->rewindEntries != NULL);
+
     // Cores that flag their state as incomplete warn the frontend not to rely on it for frame-sensitive features (netplay, rerecording).
-    if (lr->core.serializationQuirks & RETRO_SERIALIZATION_QUIRK_INCOMPLETE) {
+    if (!resize && (lr->core.serializationQuirks & RETRO_SERIALIZATION_QUIRK_INCOMPLETE)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core reports incomplete serialization, so rewind may be unreliable");
     }
 
-    // Initialize the rewind slots.
     unsigned char* ref = (unsigned char*)SDL_calloc(1, slotSize);
     unsigned char* scratch = (unsigned char*)SDL_malloc(slotSize);
-    SDL_LibretroRewindDelta* entries = (SDL_LibretroRewindDelta*)SDL_calloc(lr->rewindCapacity, sizeof(*entries));
+    SDL_LibretroRewindDelta* entries = resize ? lr->rewindEntries : (SDL_LibretroRewindDelta*)SDL_calloc(lr->rewindCapacity, sizeof(*entries));
     unsigned char* encScratch = NULL;
     bool ok = (ref && scratch && entries);
 #ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
@@ -205,23 +207,23 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
         SDL_free(ref);
         SDL_free(scratch);
         SDL_free(encScratch);
-        SDL_free(entries);
+        if (!resize) SDL_free(entries);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to allocate rewind buffers (%u snapshots, %zu byte states), disabling rewind", lr->rewindCapacity, slotSize);
+        SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
         SDL_SetError("[SDL_Libretro] Failed to allocate rewind buffers");
         return false;
     }
 
-    // Set the initial state.
+    // Drop the history and swap in the new buffers.
+    SDL_Libretro_ClearRewind(lr);
+    SDL_free(lr->rewindReference);
+    SDL_free(lr->rewindScratch);
+    SDL_free(lr->rewindEncodeScratch);
     lr->rewindReference = ref;
     lr->rewindScratch = scratch;
     lr->rewindEncodeScratch = encScratch; // NULL in full-state mode
     lr->rewindEntries = entries;
     lr->rewindSlotSize = slotSize;
-    lr->rewindBytes = 0;
-    lr->rewindHead = 0;
-    lr->rewindCount = 0;
-    lr->rewindFrameCounter = 0;
-    lr->rewindHasReference = false;
-    lr->rewindActive = false;
     return true;
 }
 
@@ -238,7 +240,7 @@ static bool SDL_Libretro_RewindAllocate(SDL_Libretro* lr) {
  * @param enabled true to enable, false to disable.
  * @param bufferFrames maximum number of state snapshots to keep (0 for a sensible default of 300, roughly 5 seconds at 60 fps).
  * @param captureInterval capture a snapshot every N frames (0 for the default of 1, i.e. every frame). Provide a larger number in order to allow a longer rewind duration.
- * @returns true on success, false on allocation failure or if the loaded game reports no state size. Rewind stays enabled either way, and the buffer is allocated once it can be.
+ * @returns true on success, false on allocation failure, which turns rewind off, or if the loaded game reports no state size. In that last case rewind stays enabled, and the buffer is allocated once the core reports a size.
  * @see SDL_Libretro_SetRewindMemoryLimit()
  */
 bool SDL_Libretro_SetRewindEnabled(SDL_Libretro* lr, bool enabled, unsigned bufferFrames, unsigned captureInterval) {
@@ -299,7 +301,7 @@ double SDL_Libretro_GetRewindRemaining(const SDL_Libretro* lr) {
 /**
  * Get the approximate memory currently held by the rewind buffer, in bytes.
  *
- * Includes the encoded delta history plus the fixed reference/scratch buffers and the entry table. Useful for debug overlays and tuning the memory limit.
+ * Includes the encoded delta history plus the fixed reference/scratch buffers, the delta encode buffer (with SDL_LIBRETRO_ENABLE_REWIND_DELTA) and the entry table. Useful for debug overlays and tuning the memory limit.
  *
  * @param lr the libretro context.
  * @returns total bytes held by the rewind subsystem, or 0 if disabled.
@@ -310,7 +312,10 @@ size_t SDL_Libretro_GetRewindMemoryUsage(const SDL_Libretro* lr) {
     size_t total = lr->rewindBytes;
     if (lr->rewindReference) total += lr->rewindSlotSize;
     if (lr->rewindScratch) total += lr->rewindSlotSize;
-    total += (size_t)lr->rewindCapacity * sizeof(SDL_LibretroRewindDelta);
+#ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
+    if (lr->rewindEncodeScratch) total += SDL_Libretro_RewindMaxEncodedSize(lr->rewindSlotSize);
+#endif
+    if (lr->rewindEntries) total += (size_t)lr->rewindCapacity * sizeof(SDL_LibretroRewindDelta);
     return total;
 }
 
@@ -348,7 +353,7 @@ size_t SDL_Libretro_GetRewindMemoryLimit(const SDL_Libretro* lr) {
  *
  * The snapshot count (`bufferFrames` in SDL_Libretro_SetRewindEnabled()) is an independent limit; if it is smaller than the duration requires, it, not the byte budget, will cap the achievable rewind depth.
  *
- * Requires the core's serialize size to be known, so a core must be loaded (or rewind already enabled with a game loaded). Roughly the inverse of SDL_Libretro_GetRewindRemaining().
+ * Requires the core's serialize size to be known, so a game must be loaded, and have run a frame when the core sets RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE. A budget too large to represent is clamped to SDL_SIZE_MAX. Roughly the inverse of SDL_Libretro_GetRewindRemaining().
  *
  * @param lr the libretro context.
  * @param seconds the desired rewind duration in seconds (must be positive).
@@ -369,11 +374,12 @@ bool SDL_Libretro_SetRewindMemoryDuration(SDL_Libretro* lr, double seconds) {
     // Per-snapshot worst-case size. Prefer the size the rewind buffer is already
     // using; otherwise query the core directly so this works before rewind is enabled.
     size_t slotSize = lr->rewindSlotSize;
-    if (slotSize == 0 && SDL_Libretro_IsCoreReady(lr) && lr->core.symbols.retro_serialize_size) {
-        slotSize = lr->core.symbols.retro_serialize_size();
+    if (slotSize == 0) {
+        // Only defined while a game is loaded, like the save state functions.
+        slotSize = SDL_Libretro_GetStateSize(lr);
     }
     if (slotSize == 0) {
-        SDL_SetError("[SDL_Libretro] Rewind state size unknown; load a serializable core first");
+        SDL_SetError("[SDL_Libretro] Rewind state size unknown; load a game on a serializable core first");
         return false;
     }
 
@@ -381,14 +387,35 @@ bool SDL_Libretro_SetRewindMemoryDuration(SDL_Libretro* lr, double seconds) {
     unsigned interval = (lr->rewindCaptureInterval > 0) ? lr->rewindCaptureInterval : 1;
 
     // Number of snapshots that cover the requested span, rounded up so the budget
-    // never falls short of the duration.
+    // never falls short of the duration. A span too long to count in a size_t,
+    // or whose byte total would wrap, saturates instead.
     double snapshots = (seconds * fps) / (double)interval;
     if (snapshots < 1.0) snapshots = 1.0;
-    size_t snaps = (size_t)snapshots;
-    if ((double)snaps < snapshots) snaps++;
+    size_t maxSnaps = SDL_SIZE_MAX / slotSize;
+    size_t maxBytes = SDL_SIZE_MAX;
+    if (snapshots < (double)maxSnaps) {
+        size_t snaps = (size_t)snapshots;
+        if ((double)snaps < snapshots) snaps++;
+        if (snaps <= maxSnaps) maxBytes = snaps * slotSize;
+    }
 
-    SDL_Libretro_SetRewindMemoryLimit(lr, snaps * slotSize);
+    SDL_Libretro_SetRewindMemoryLimit(lr, maxBytes);
     return true;
+}
+
+/**
+ * @internal
+ * Move the oldest snapshot's buffer into the empty `slot` when storing `size` more bytes would exceed the byte budget.
+ *
+ * That snapshot would be evicted after the capture anyway. Without this, a buffer held to its byte budget would free a snapshot and allocate another on every captured frame.
+ */
+static void SDL_Libretro_RewindReuseOldest(SDL_Libretro* lr, SDL_LibretroRewindDelta* slot, size_t size) {
+    if (slot->data || lr->rewindCount == 0 || lr->rewindMaxBytes == 0 || lr->rewindBytes + size <= lr->rewindMaxBytes) return;
+
+    SDL_LibretroRewindDelta* oldest = &lr->rewindEntries[(lr->rewindHead + lr->rewindCapacity - lr->rewindCount) % lr->rewindCapacity];
+    *slot = *oldest;
+    SDL_zerop(oldest);
+    lr->rewindCount--;
 }
 
 /**
@@ -416,33 +443,7 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
     // silently stops recording.
     size_t curSize = lr->core.symbols.retro_serialize_size();
     if (curSize == 0) return;
-    if (curSize != lr->rewindSlotSize) {
-        unsigned char* nref = (unsigned char*)SDL_calloc(1, curSize);
-        unsigned char* nscr = (unsigned char*)SDL_malloc(curSize);
-        unsigned char* nenc = NULL;
-        bool ok = (nref && nscr);
-#ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
-        nenc = (unsigned char*)SDL_malloc(SDL_Libretro_RewindMaxEncodedSize(curSize));
-        ok = ok && (nenc != NULL);
-#endif
-        if (!ok) {
-            SDL_free(nref);
-            SDL_free(nscr);
-            SDL_free(nenc);
-            // Turn rewind off rather than retry the allocation on every capture.
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to resize rewind buffers to %zu byte states, disabling rewind", curSize);
-            SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
-            return;
-        }
-        SDL_free(lr->rewindReference);
-        SDL_free(lr->rewindScratch);
-        SDL_free(lr->rewindEncodeScratch);
-        lr->rewindReference = nref;
-        lr->rewindScratch = nscr;
-        lr->rewindEncodeScratch = nenc; // NULL in full-state mode
-        lr->rewindSlotSize = curSize;
-        SDL_Libretro_ClearRewind(lr);
-    }
+    if (curSize != lr->rewindSlotSize && !SDL_Libretro_RewindAllocate(lr)) return;
 
     if (!lr->core.symbols.retro_serialize(lr->rewindScratch, lr->rewindSlotSize)) return;
 
@@ -474,6 +475,7 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
     // Reuse the slot's existing allocation when it's already big enough; only (re)allocate when the snapshot needs more room. At steady state this stops allocating entirely, avoiding a malloc/free on every captured frame.
     //
     // rewindBytes tracks allocated snapshot memory (capacity), so it stays accurate whether or not a slot is overwritten in place.
+    SDL_Libretro_RewindReuseOldest(lr, slot, storeSize);
     if (slot->capacity < storeSize) {
         unsigned char* data = (unsigned char*)SDL_realloc(slot->data, storeSize);
         if (!data) return;
@@ -490,6 +492,7 @@ static void SDL_Libretro_RewindCapture(SDL_Libretro* lr) {
     lr->rewindScratch = swap;
 #else
     // Full-state mode. The slot must hold the previous state verbatim, which is exactly what `reference` already contains. Rather than memcpy a multi-MB state into the slot every frame, donate the reference buffer to the slot and recycle the slot's old (evicted) buffer as the next scratch, a few pointer assignments instead of a full state-sized copy. The new state in `scratch` becomes the reference. Both buffers are sized to slotSize, so in steady state no allocation happens at all.
+    SDL_Libretro_RewindReuseOldest(lr, slot, lr->rewindSlotSize);
     unsigned char* recycled = slot->data; // old state being evicted from this slot (NULL until first wrap)
     size_t recycledCap = slot->capacity;
     if (recycledCap < lr->rewindSlotSize) {
@@ -569,29 +572,6 @@ static bool SDL_Libretro_RewindStepState(SDL_Libretro* lr) {
 
 /**
  * @internal
- * Step back a single captured frame and re-run the core to emit its output.
- *
- * Decoupled from the negative-speed path so a frontend can offer manual frame-by-frame reverse stepping. Audio is muted and input neutralized during the throwaway re-run that produces the displayed frame.
- *
- * @param lr the libretro context.
- * @returns true if a frame was rewound, false if rewind is unavailable or the buffer is empty.
- */
-static bool SDL_Libretro_RewindStep(SDL_Libretro* lr) {
-    if (!SDL_Libretro_IsGameReady(lr) || !lr->rewindEnabled) {
-        SDL_SetError("[SDL_Libretro] Rewind is not enabled");
-        return false;
-    }
-    if (!SDL_Libretro_RewindStepState(lr)) return false;
-
-    lr->rewindActive = true;
-    lr->core.symbols.retro_run();
-    SDL_Libretro_FlushSingleSamples(lr);
-    lr->rewindActive = false;
-    return true;
-}
-
-/**
- * @internal
  * Drop the oldest snapshots until the stored delta memory fits the budget.
  *
  * Always retains at least the most recent snapshot so a non-zero budget can't empty the buffer entirely. A zero budget means unbounded (no-op).
@@ -610,7 +590,7 @@ static void SDL_Libretro_RewindEvictToBudget(SDL_Libretro* lr) {
  * @internal
  * Discard all recorded rewind history without disabling rewind.
  *
- * Keeps the buffer allocated; the next captured frame starts a fresh reference. Called both by the public API and internally after a discontinuity (state load, reset, serialize-size change) so rewinding can't walk back across it into a stale timeline.
+ * Keeps the working buffers allocated; the next captured frame starts a fresh reference. Called internally after a discontinuity (state load, reset, serialize-size change, failed rewind step) so rewinding can't walk back across it into a stale timeline.
  *
  * @param lr the libretro context.
  */
