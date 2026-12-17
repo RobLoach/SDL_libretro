@@ -81,6 +81,7 @@ jobs:
         if: ${{ !matrix.build-only }}
         env:
           SDL_RENDER_DRIVER: ${{ matrix.render-driver }}
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/lsan.supp
         run: ctest --test-dir build -C Release --output-on-failure
 
   # The web demo is otherwise built only by the Docs workflow on a tag push.
