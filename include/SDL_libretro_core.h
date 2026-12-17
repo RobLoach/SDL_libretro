@@ -311,6 +311,12 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     // Config
     SDL_Libretro_LoadCoreConfig(lr);
 
+    // The core picks the saved values up when it first reads its variables, so
+    // they only count as an update if it already read some.
+    if (!lr->core.optionsReadByCore) {
+        lr->core.optionsDirtyCore = false;
+    }
+
     // Initialize the core
     lr->core.symbols.retro_init();
 

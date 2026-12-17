@@ -825,6 +825,7 @@ typedef struct SDL_LibretroCoreData {
     unsigned optionCount; /**< The number of options. */
     unsigned optionCapacity; /**< The capacity of the options array. */
     bool optionsDirtyCore; /**< An option changed since the core last polled GET_VARIABLE_UPDATE. */
+    bool optionsReadByCore; /**< The core has read a variable with GET_VARIABLE. */
     bool optionsDirtyApp; /**< An option changed since the app last called SDL_Libretro_AreOptionsDirty(). */
 
     retro_core_options_update_display_callback_t optionsUpdateDisplayCallback; /**< A callback used to determine the visibility of options. */
