@@ -74,7 +74,7 @@ static bool SDL_Libretro_AppHandleLibretroEvent(AppContext* app, const SDL_Event
             SDL_Libretro_AppUpdateWindowTitle(app);
             return true;
 
-        // The core asked to shut down; SDL_AppIterate() quits through
+        // The core asked to shut down; SDL_AppIterate() acts on it through
         // SDL_Libretro_ShouldQuit().
         case SDL_EVENT_LIBRETRO_SHUTDOWN:
             SDL_Log("Core requested shutdown");
@@ -129,7 +129,16 @@ static void SDL_Libretro_AppLoadDroppedGame(AppContext* app, const char* path) {
     // "Select Core" picker instead of silently loading the first match. The
     // menu unloads the current core, loads the game, and closes on success;
     // the queued GAME_LOADED event retitles the window.
-    SDL_Libretro_MenuLoadGame(app->menu, path);
+    if (app->menu) {
+        SDL_Libretro_MenuLoadGame(app->menu, path);
+        return;
+    }
+
+    // Without a menu there is no picker, so load with the first core that fits.
+    SDL_Libretro_UnloadCore(app->lr);
+    if (!SDL_Libretro_LoadGame(app->lr, path)) {
+        SDL_Log("Failed to load game: %s", SDL_GetError());
+    }
 }
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
@@ -219,6 +228,15 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     SDL_Libretro_SetSystemDirectory(lr, NULL);
     SDL_Libretro_SetSaveDirectory(lr, NULL);
     SDL_Libretro_SetSRAMAutoSave(lr, true);
+
+#ifndef __EMSCRIPTEN__
+    // Rewind is on by default, except on the web. Set it before the config
+    // loads, so a saved Settings > General > Rewind choice wins.
+    SDL_Libretro_SetRewindEnabled(lr, true, 0, 0);
+#endif
+
+    // Load the config before the core and the menu, which both read their
+    // saved settings from it.
     if (!SDL_Libretro_InitConfig(lr, NULL, NULL)) {
         SDL_Log("Failed to set up the config: %s", SDL_GetError());
     }
@@ -249,11 +267,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     if (!app->menu) {
         SDL_Log("Failed to create menu: %s", SDL_GetError());
     }
-
-#ifndef __EMSCRIPTEN__
-    // Don't have rewind on Web
-    SDL_Libretro_SetRewindEnabled(lr, true, 0, 0);
-#endif
 
     return SDL_APP_CONTINUE;
 }
@@ -295,8 +308,13 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     SDL_Libretro* lr = app->lr;
     SDL_Renderer* renderer = app->renderer;
 
+    // The core asked to shut down. Unloading its game clears the request, and
+    // the menu then opens since nothing is running; without a menu, quit.
     if (SDL_Libretro_ShouldQuit(lr)) {
-        return SDL_APP_SUCCESS;
+        if (!app->menu) {
+            return SDL_APP_SUCCESS;
+        }
+        SDL_Libretro_UnloadGame(lr);
     }
 
     // Update the context, pausing the game while the menu is open.

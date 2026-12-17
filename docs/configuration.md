@@ -27,6 +27,20 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 
 Define `NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG` to Load Game with the menu's own file browser instead of the OS file dialog. Gamepads, and systems where the OS dialog can't open, use the file browser either way.
 
+## Config File
+
+`SDL_Libretro_InitConfig()` (or `SDL_Libretro_InitConfigFile()`) loads the saved settings, and keeps them saved. Call it after setting your own defaults, and before creating the menu:
+
+```c
+SDL_Libretro* lr = SDL_Libretro_Create();
+SDL_Libretro_SetRewindEnabled(lr, true, 0, 0);        // Your defaults, which the saved settings replace
+SDL_Libretro_InitConfig(lr, NULL, NULL);
+SDL_Libretro_SetRenderer(lr, renderer);               // The menu needs the renderer
+SDL_LibretroMenu* menu = SDL_Libretro_CreateMenu(lr); // Reads its saved theme, UI scale and hotkeys
+```
+
+A setting changed after `SDL_Libretro_InitConfig()` replaces the saved one.
+
 ## Archive Loading
 
 To load games out of archives, link PhysFS by enabling the `SDL_LIBRETRO_PHYSFS` CMake option, and then let SDL_libretro know it's available with `SDL_LIBRETRO_ENABLE_PHYSFS`.
