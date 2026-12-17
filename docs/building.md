@@ -12,11 +12,15 @@ To build a release instead, download its `SDL_libretro-<version>.tar.gz`, which 
 
 An SDL3 already installed on the system is used when found (point `CMAKE_PREFIX_PATH` at it if it's somewhere CMake doesn't look). Otherwise, SDL3 is fetched and built via CMake FetchContent.
 
-With `SDL_LIBRETRO_DOWNLOAD_CORES` enabled (the default when SDL_libretro is the top-level project), a few libretro cores are downloaded into the build directory for testing. The Emscripten build of the example app requires it, since it preloads the cores into the web demo:
+## Downloaded cores
+
+With `SDL_LIBRETRO_DOWNLOAD_CORES` enabled (the default when SDL_libretro is the top-level project), the configure step downloads a few prebuilt libretro cores into the build directory for testing:
 
 - [snes9x](https://github.com/libretro/snes9x) (Super Nintendo)
 - [fceumm](https://github.com/libretro/libretro-fceumm) (Nintendo Entertainment System)
 - [genesis_plus_gx](https://github.com/libretro/Genesis-Plus-GX) (Sega Genesis / Master System / Game Gear)
+
+These are third-party nightly binaries from the [libretro buildbot](https://buildbot.libretro.com/nightly/), or from [libretro-wasm-cores](https://github.com/konsumer/libretro-wasm-cores) for Emscripten, and the example app loads and runs them. Configure with `-DSDL_LIBRETRO_DOWNLOAD_CORES=OFF` to skip the download; the Emscripten build of the example app requires it, since it preloads the cores into the web demo.
 
 See [the example app](example.md) for where it looks for those cores.
 
@@ -28,5 +32,7 @@ With the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.
 emcmake cmake -B build-web
 cmake --build build-web
 ```
+
+The unit tests are not built under Emscripten.
 
 To embed the web build in a page, see [Web Embed](web-embed.md).

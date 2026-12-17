@@ -6,6 +6,14 @@ set(SDL_LIBRETRO_CORES
 
 file(MAKE_DIRECTORY "${SDL_LIBRETRO_CORES_DIR}")
 
+# The nightly URLs change content daily, so they can't be pinned with
+# EXPECTED_HASH. TLS verification is off by default before CMake 3.31.
+set(SDL_LIBRETRO_DOWNLOAD_ARGS
+    TLS_VERIFY ON
+    TIMEOUT 300
+    INACTIVITY_TIMEOUT 30
+)
+
 function(sdl_libretro_download_cores)
     file(MAKE_DIRECTORY "${SDL_LIBRETRO_CORES_DIR}")
     foreach(URL IN LISTS ARGN)
@@ -24,6 +32,7 @@ function(sdl_libretro_download_cores)
             file(DOWNLOAD "${URL}" "${ARCHIVE_PATH}"
                 STATUS DOWNLOAD_STATUS
                 SHOW_PROGRESS
+                ${SDL_LIBRETRO_DOWNLOAD_ARGS}
             )
             list(GET DOWNLOAD_STATUS 0 STATUS_CODE)
             list(GET DOWNLOAD_STATUS 1 STATUS_MSG)
@@ -41,7 +50,9 @@ function(sdl_libretro_download_cores)
             RESULT_VARIABLE EXTRACT_RESULT
         )
         if(NOT EXTRACT_RESULT EQUAL 0)
+            # Remove the broken archive so the next configure downloads it again.
             message(WARNING "Failed to extract ${ARCHIVE_NAME}")
+            file(REMOVE "${ARCHIVE_PATH}" "${SDL_LIBRETRO_CORES_DIR}/${CORE_NAME}")
         endif()
     endforeach()
 endfunction()
@@ -66,6 +77,7 @@ function(sdl_libretro_download_wasm_cores BASE_URL)
             file(DOWNLOAD "${WASM_URL}" "${WASM_DST}"
                 STATUS DOWNLOAD_STATUS
                 SHOW_PROGRESS
+                ${SDL_LIBRETRO_DOWNLOAD_ARGS}
             )
             list(GET DOWNLOAD_STATUS 0 STATUS_CODE)
             list(GET DOWNLOAD_STATUS 1 STATUS_MSG)
@@ -91,6 +103,8 @@ function(sdl_libretro_copy_core_info)
         endif()
     endforeach()
 endfunction()
+
+message(STATUS "Downloading libretro cores into ${SDL_LIBRETRO_CORES_DIR} (-DSDL_LIBRETRO_DOWNLOAD_CORES=OFF to skip)")
 
 if(EMSCRIPTEN)
     sdl_libretro_download_wasm_cores("https://github.com/konsumer/libretro-wasm-cores/releases/download/nightly")
