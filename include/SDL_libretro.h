@@ -1103,6 +1103,28 @@ static bool SDL_Libretro_CloseConfig(SDL_Libretro* lr);
 static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr);
 
 /**
+ * Sets the error to the formatted message, followed by ": " and the error that was set before it.
+ *
+ * Passing SDL_GetError() straight to SDL_SetError() loses the cause, as the
+ * message is formatted into the same buffer SDL_GetError() points at.
+ *
+ * @returns false, like SDL_SetError().
+ */
+static bool SDL_Libretro_SetErrorWithCause(SDL_PRINTF_FORMAT_STRING const char* fmt, ...) SDL_PRINTF_VARARG_FUNC(1);
+static bool SDL_Libretro_SetErrorWithCause(SDL_PRINTF_FORMAT_STRING const char* fmt, ...) {
+    char cause[256];
+    char* message = NULL;
+    SDL_strlcpy(cause, SDL_GetError(), sizeof(cause));
+    va_list ap;
+    va_start(ap, fmt);
+    if (SDL_vasprintf(&message, fmt, ap) < 0) message = NULL;
+    va_end(ap);
+    SDL_SetError("%s: %s", message ? message : fmt, cause);
+    SDL_free(message);
+    return false;
+}
+
+/**
  * The clock that paces SDL_Libretro_Update() and the frame-time callback, in nanoseconds.
  *
  * Define before including the implementation to substitute a custom clock, e.g. a fake one in tests.

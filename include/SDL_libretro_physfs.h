@@ -456,7 +456,7 @@ static bool SDL_Libretro_PhysFS_ExtractArchive(SDL_Libretro* lr, const char* arc
 
     // Files are streamed out, so a large entry is never held in memory whole.
     if (!SDL_PhysFS_ExtractDirectory(SDL_LIBRETRO_PHYSFS_MOUNT_POINT, dir)) {
-        SDL_SetError("[SDL_Libretro] Failed to extract '%s' to '%s': %s", archivePath, dir, SDL_GetError());
+        SDL_Libretro_SetErrorWithCause("[SDL_Libretro] Failed to extract '%s' to '%s'", archivePath, dir);
         SDL_Libretro_RemoveTree(dir);
         return false;
     }
