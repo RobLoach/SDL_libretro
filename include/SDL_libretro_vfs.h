@@ -19,12 +19,28 @@
 #define SDL_LIBRETRO_DISABLE_VFS
 #endif
 
+/**
+ * @internal
+ * The highest VFS API version the interface provides every callback of.
+ *
+ * A custom interface from SDL_Libretro_SetVFS() may predate the v5 and v6
+ * callbacks, and is then reported as the version it stops at.
+ */
+static uint32_t SDL_Libretro_VFS_Version(const struct retro_vfs_interface* vfs) {
+    if (!vfs->set_readonly || !vfs->get_mtime || !vfs->set_mtime || !vfs->copy_begin ||
+        !vfs->copy_step || !vfs->copy_close || !vfs->dirent_stat) {
+        return 4;
+    }
+    if (!vfs->read_at || !vfs->write_at) return 5;
+    return 6;
+}
+
 #ifndef SDL_LIBRETRO_DISABLE_VFS
 
 /*
  * SDL_libretro - libretro VFS interface backed by SDL_IOStream
  *
- * Provides GET_VFS_INTERFACE v1–v4.
+ * Provides GET_VFS_INTERFACE v1–v6.
  */
 
 // Truncating an open file needs the handle SDL_IOStream is using underneath.
@@ -45,6 +61,30 @@ __declspec(dllimport) int __stdcall SetEndOfFile(void* hFile);
 #endif
 #endif
 
+// SDL's filesystem API can't tell or change the read-only state, nor set the
+// modification time, so those go through the C runtime. Positional I/O needs
+// pread() and pwrite(), which glibc hides without POSIX.1-2008.
+#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
+#include <io.h>
+#include <sys/stat.h>
+#include <sys/utime.h>
+#define SDL_LIBRETRO_VFS_HAVE_WSTAT
+#elif defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE) || defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_EMSCRIPTEN)
+#include <sys/stat.h>
+#include <utime.h>
+#define SDL_LIBRETRO_VFS_HAVE_STAT
+#if !defined(__GLIBC__) || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L)
+#define SDL_LIBRETRO_VFS_HAVE_PREAD
+#endif
+#endif
+
+#ifndef SDL_LIBRETRO_VFS_COPY_STEP
+/**
+ * How many bytes a VFS copy step moves when the core doesn't give a budget.
+ */
+#define SDL_LIBRETRO_VFS_COPY_STEP (4 * 1024 * 1024)
+#endif
+
 /**
  * @internal
  */
@@ -52,6 +92,9 @@ struct retro_vfs_file_handle {
     SDL_IOStream* io;
     char* path;
     unsigned mode;
+    int fd; /**< The descriptor positional I/O goes through, -1 when there is none. */
+    int64_t appendEnd; /**< Where the next positional append lands. */
+    SDL_SpinLock appendLock;
 };
 
 /**
@@ -63,6 +106,19 @@ struct retro_vfs_dir_handle {
     bool* isDir;
     size_t count;
     size_t index;
+    int (*stat)(const char* path, int64_t* size, int64_t* mtime); /**< Stats an entry for dirent_stat. */
+};
+
+/**
+ * @internal
+ */
+struct retro_vfs_copy_handle {
+    SDL_IOStream* in;
+    SDL_IOStream* out;
+    char* dst;
+    int64_t done;
+    int64_t total;
+    int status;
 };
 
 /**
@@ -92,6 +148,13 @@ static struct retro_vfs_file_handle* SDL_Libretro_VFS_WrapIO(SDL_IOStream* io, c
     }
     h->io = io;
     h->mode = mode;
+    h->fd = -1;
+#ifdef SDL_LIBRETRO_VFS_HAVE_PREAD
+    h->fd = (int)SDL_GetNumberProperty(SDL_GetIOProperties(io), SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER, -1);
+#endif
+    // Positional appends start at the end of the file as it was opened.
+    h->appendEnd = SDL_max(SDL_GetIOSize(io), 0);
+    h->appendLock = 0;
     return h;
 }
 
@@ -286,10 +349,44 @@ static int64_t SDL_Libretro_VFS_Truncate(struct retro_vfs_file_handle* stream, i
     return ok ? 0 : -1;
 }
 
+#ifdef SDL_LIBRETRO_VFS_HAVE_WSTAT
 /**
  * @internal
+ * Convert a UTF-8 path for the wide C runtime calls. Free with SDL_free().
  */
-static int SDL_Libretro_VFS_Stat64(const char* path, int64_t* size) {
+static wchar_t* SDL_Libretro_VFS_WidePath(const char* path) {
+    return (wchar_t*)SDL_iconv_string("WCHAR_T", "UTF-8", path, SDL_strlen(path) + 1);
+}
+#endif
+
+/**
+ * @internal
+ * Whether the current user is barred from writing to the path: the owner
+ * write bit is clear, which on Windows mirrors FILE_ATTRIBUTE_READONLY.
+ */
+static bool SDL_Libretro_VFS_IsReadonly(const char* path) {
+#if defined(SDL_LIBRETRO_VFS_HAVE_WSTAT)
+    struct _stat64 st;
+    wchar_t* wide = SDL_Libretro_VFS_WidePath(path);
+    bool readonly = wide && _wstat64(wide, &st) == 0 && (st.st_mode & _S_IWRITE) == 0;
+    SDL_free(wide);
+    return readonly;
+#elif defined(SDL_LIBRETRO_VFS_HAVE_STAT)
+    struct stat st;
+    return stat(path, &st) == 0 && (st.st_mode & S_IWUSR) == 0;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+/**
+ * @internal
+ * Stat a path, with its modification time in seconds since the Unix epoch.
+ *
+ * @return A bitmask of RETRO_VFS_STAT flags, or 0 if the path isn't valid.
+ */
+static int SDL_Libretro_VFS_StatFull(const char* path, int64_t* size, int64_t* mtime) {
     if (!path) return 0;
     SDL_PathInfo info;
     if (!SDL_GetPathInfo(path, &info)) {
@@ -300,11 +397,25 @@ static int SDL_Libretro_VFS_Stat64(const char* path, int64_t* size) {
     if (info.type == SDL_PATHTYPE_DIRECTORY) {
         flags |= RETRO_VFS_STAT_IS_DIRECTORY;
     }
+    if (SDL_Libretro_VFS_IsReadonly(path)) {
+        flags |= RETRO_VFS_STAT_IS_READONLY;
+    }
 
     if (size != NULL) {
         *size = info.size;
     }
+    if (mtime != NULL) {
+        // Round down, so times before 1970 match what stat() reports.
+        *mtime = info.modify_time / SDL_NS_PER_SECOND - (info.modify_time % SDL_NS_PER_SECOND < 0 ? 1 : 0);
+    }
     return flags;
+}
+
+/**
+ * @internal
+ */
+static int SDL_Libretro_VFS_Stat64(const char* path, int64_t* size) {
+    return SDL_Libretro_VFS_StatFull(path, size, NULL);
 }
 
 /**
@@ -394,11 +505,12 @@ static SDL_EnumerationResult SDLCALL SDL_Libretro_DirCallback(void* userdata, co
 /**
  * @internal
  * List a directory into a VFS directory handle, with the given file system's
- * enumerate and path info functions, so PhysFS can share it.
+ * enumerate, path info and dirent_stat functions, so PhysFS can share it.
  */
 static struct retro_vfs_dir_handle* SDL_Libretro_VFS_OpendirWith(const char* dir, bool include_hidden,
     bool (SDLCALL *enumerate)(const char* path, SDL_EnumerateDirectoryCallback callback, void* userdata),
-    bool (SDLCALL *getPathInfo)(const char* path, SDL_PathInfo* info)) {
+    bool (SDLCALL *getPathInfo)(const char* path, SDL_PathInfo* info),
+    int (*stat)(const char* path, int64_t* size, int64_t* mtime)) {
     if (!dir) return NULL;
 
     SDL_Libretro_DirCollect ctx;
@@ -433,6 +545,7 @@ static struct retro_vfs_dir_handle* SDL_Libretro_VFS_OpendirWith(const char* dir
     h->isDir = ctx.isDir;
     h->count = ctx.count;
     h->index = (size_t)-1; // readdir advances before returning
+    h->stat = stat;
     return h;
 }
 
@@ -440,7 +553,7 @@ static struct retro_vfs_dir_handle* SDL_Libretro_VFS_OpendirWith(const char* dir
  * @internal
  */
 static struct retro_vfs_dir_handle* SDL_Libretro_VFS_Opendir(const char* dir, bool include_hidden) {
-    return SDL_Libretro_VFS_OpendirWith(dir, include_hidden, SDL_EnumerateDirectory, SDL_GetPathInfo);
+    return SDL_Libretro_VFS_OpendirWith(dir, include_hidden, SDL_EnumerateDirectory, SDL_GetPathInfo, SDL_Libretro_VFS_StatFull);
 }
 
 /**
@@ -484,6 +597,336 @@ static int SDL_Libretro_VFS_Closedir(struct retro_vfs_dir_handle* dirstream) {
 }
 
 /**
+ * @internal
+ * Set or clear the read-only state of a file or directory.
+ *
+ * Clears every write bit, or restores the owner's; on Windows this is
+ * FILE_ATTRIBUTE_READONLY.
+ *
+ * @return 0 on success, -1 if the path doesn't exist or the platform can't
+ * store a read-only state.
+ */
+static int SDL_Libretro_VFS_SetReadonly(const char* path, int readonly) {
+    if (!path || !*path) return -1;
+#if defined(SDL_LIBRETRO_VFS_HAVE_WSTAT)
+    wchar_t* wide = SDL_Libretro_VFS_WidePath(path);
+    if (!wide) return -1;
+    int ret = _wchmod(wide, readonly ? _S_IREAD : (_S_IREAD | _S_IWRITE)) == 0 ? 0 : -1;
+    SDL_free(wide);
+    return ret;
+#elif defined(SDL_LIBRETRO_VFS_HAVE_STAT)
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    mode_t mode = st.st_mode & 07777;
+    if (readonly) {
+        mode &= ~(mode_t)(S_IWUSR | S_IWGRP | S_IWOTH);
+    }
+    else {
+        mode |= S_IWUSR;
+    }
+    return chmod(path, mode) == 0 ? 0 : -1;
+#else
+    (void)readonly;
+    return -1;
+#endif
+}
+
+/**
+ * @internal
+ * Get the modification time of a file or directory, in seconds since the Unix
+ * epoch.
+ *
+ * @return 0 on success, -1 if the path doesn't exist.
+ */
+static int SDL_Libretro_VFS_GetMtime(const char* path, int64_t* mtime) {
+    if (!mtime || SDL_Libretro_VFS_StatFull(path, NULL, mtime) == 0) return -1;
+    return 0;
+}
+
+/**
+ * @internal
+ * Set the modification time of a file or directory, in seconds since the Unix
+ * epoch. The access time is kept.
+ *
+ * @return 0 on success, -1 if the path doesn't exist or the platform can't
+ * set the time, as the Windows C runtime can't on a directory or a read-only
+ * file.
+ */
+static int SDL_Libretro_VFS_SetMtime(const char* path, int64_t mtime) {
+    if (!path || !*path) return -1;
+#if defined(SDL_LIBRETRO_VFS_HAVE_WSTAT)
+    wchar_t* wide = SDL_Libretro_VFS_WidePath(path);
+    if (!wide) return -1;
+    struct _stat64 st;
+    int ret = -1;
+    if (_wstat64(wide, &st) == 0) {
+        struct __utimbuf64 times;
+        times.actime = st.st_atime;
+        times.modtime = mtime;
+        ret = _wutime64(wide, &times) == 0 ? 0 : -1;
+    }
+    SDL_free(wide);
+    return ret;
+#elif defined(SDL_LIBRETRO_VFS_HAVE_STAT)
+    struct stat st;
+    struct utimbuf times;
+    if (stat(path, &st) != 0 || (int64_t)(time_t)mtime != mtime) return -1;
+    times.actime = st.st_atime;
+    times.modtime = (time_t)mtime;
+    return utime(path, &times) == 0 ? 0 : -1;
+#else
+    (void)mtime;
+    return -1;
+#endif
+}
+
+/**
+ * @internal
+ * Close both ends of a copy, removing the destination unless it is complete.
+ */
+static void SDL_Libretro_VFS_CopyFinish(struct retro_vfs_copy_handle* handle, int status) {
+    if (handle->in) SDL_CloseIO(handle->in);
+    handle->in = NULL;
+    // Closing writes out what is still buffered, so it can fail the copy.
+    if (handle->out && !SDL_CloseIO(handle->out)) status = RETRO_VFS_COPY_FAILED;
+    handle->out = NULL;
+    if (status != RETRO_VFS_COPY_DONE) SDL_RemovePath(handle->dst);
+    handle->status = status;
+}
+
+/**
+ * @internal
+ * Start a copy out of an already-open SDL_IOStream.
+ *
+ * Takes ownership of `in` (closed on failure).
+ *
+ * @see SDL_Libretro_VFS_CopyBegin()
+ */
+static struct retro_vfs_copy_handle* SDL_Libretro_VFS_CopyBeginIO(SDL_IOStream* in, const char* dst, unsigned flags) {
+    struct retro_vfs_copy_handle* h = NULL;
+    int64_t total = SDL_GetIOSize(in);
+    SDL_PathInfo info;
+    if (total < 0) goto fail;
+
+    if (SDL_GetPathInfo(dst, &info)) {
+        if (info.type == SDL_PATHTYPE_DIRECTORY || (flags & RETRO_VFS_COPY_OVERWRITE) == 0) goto fail;
+        // Replace rather than rewrite, so a read-only destination doesn't
+        // defeat the overwrite. Windows won't remove one until it's writable.
+        if (!SDL_RemovePath(dst) && (SDL_Libretro_VFS_SetReadonly(dst, 0) != 0 || !SDL_RemovePath(dst))) goto fail;
+    }
+    else {
+        // Missing parent directories are created.
+        const char* last = SDL_strrchr(dst, '/');
+#ifdef SDL_PLATFORM_WINDOWS
+        const char* backslash = SDL_strrchr(dst, '\\');
+        if (backslash > last) last = backslash;
+#endif
+        if (last && last > dst) {
+            char* parent = SDL_strndup(dst, (size_t)(last - dst));
+            bool ok = parent && SDL_CreateDirectory(parent) && SDL_GetPathInfo(parent, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+            SDL_free(parent);
+            if (!ok) goto fail;
+        }
+    }
+
+    h = (struct retro_vfs_copy_handle*)SDL_calloc(1, sizeof(*h));
+    if (!h) goto fail;
+    h->dst = SDL_strdup(dst);
+    if (!h->dst) goto fail;
+    h->out = SDL_IOFromFile(dst, "wb");
+    if (!h->out) goto fail;
+    h->in = in;
+    h->total = total;
+    h->status = RETRO_VFS_COPY_RUNNING;
+    return h;
+
+fail:
+    if (h) SDL_free(h->dst);
+    SDL_free(h);
+    SDL_CloseIO(in);
+    return NULL;
+}
+
+/**
+ * @internal
+ * Start copying a regular file, without moving any of it yet.
+ *
+ * @return A handle to step and close, or NULL if the source isn't a regular
+ * file, the destination is a directory or exists without
+ * RETRO_VFS_COPY_OVERWRITE, or both are the same path.
+ */
+static struct retro_vfs_copy_handle* SDL_Libretro_VFS_CopyBegin(const char* src, const char* dst, unsigned flags) {
+    if (!src || !*src || !dst || !*dst) return NULL;
+#ifdef SDL_PLATFORM_WINDOWS
+    if (SDL_strcasecmp(src, dst) == 0) return NULL;
+#else
+    if (SDL_strcmp(src, dst) == 0) return NULL;
+#endif
+
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(src, &info) || info.type != SDL_PATHTYPE_FILE) return NULL;
+
+    SDL_IOStream* in = SDL_IOFromFile(src, "rb");
+    if (!in) return NULL;
+    return SDL_Libretro_VFS_CopyBeginIO(in, dst, flags);
+}
+
+/**
+ * @internal
+ * Advance a copy by at most `max_bytes`, or SDL_LIBRETRO_VFS_COPY_STEP when 0.
+ *
+ * @return One of the RETRO_VFS_COPY_STATUS values. A failed copy leaves no
+ * destination behind.
+ */
+static int SDL_Libretro_VFS_CopyStep(struct retro_vfs_copy_handle* handle, int64_t max_bytes, int64_t* bytes_done, int64_t* bytes_total) {
+    if (!handle) return RETRO_VFS_COPY_FAILED;
+
+    if (handle->status == RETRO_VFS_COPY_RUNNING) {
+        int64_t budget = max_bytes > 0 ? max_bytes : SDL_LIBRETRO_VFS_COPY_STEP;
+        int status = RETRO_VFS_COPY_RUNNING;
+        char buffer[16384];
+        while (status == RETRO_VFS_COPY_RUNNING && handle->done < handle->total && budget > 0) {
+            size_t n = SDL_ReadIO(handle->in, buffer, (size_t)SDL_min(budget, (int64_t)sizeof(buffer)));
+            if (n == 0) {
+                // The source shrank underneath: what was copied is the file.
+                status = SDL_GetIOStatus(handle->in) == SDL_IO_STATUS_EOF ? RETRO_VFS_COPY_DONE : RETRO_VFS_COPY_FAILED;
+            }
+            else if (SDL_WriteIO(handle->out, buffer, n) != n) {
+                status = RETRO_VFS_COPY_FAILED;
+            }
+            else {
+                handle->done += (int64_t)n;
+                budget -= (int64_t)n;
+            }
+        }
+        if (status == RETRO_VFS_COPY_RUNNING && handle->done >= handle->total) {
+            status = RETRO_VFS_COPY_DONE;
+        }
+        if (status != RETRO_VFS_COPY_RUNNING) {
+            SDL_Libretro_VFS_CopyFinish(handle, status);
+        }
+    }
+
+    if (bytes_done) *bytes_done = handle->done;
+    if (bytes_total) *bytes_total = handle->total;
+    return handle->status;
+}
+
+/**
+ * @internal
+ * Release a copy handle, cancelling the copy if it is still running.
+ *
+ * @return 0 if the copy had completed, -1 otherwise.
+ */
+static int SDL_Libretro_VFS_CopyClose(struct retro_vfs_copy_handle* handle) {
+    if (!handle) return -1;
+    if (handle->status == RETRO_VFS_COPY_RUNNING) {
+        SDL_Libretro_VFS_CopyFinish(handle, RETRO_VFS_COPY_FAILED);
+    }
+    int ret = handle->status == RETRO_VFS_COPY_DONE ? 0 : -1;
+    SDL_free(handle->dst);
+    SDL_free(handle);
+    return ret;
+}
+
+/**
+ * @internal
+ * Stat the entry readdir last returned, through whichever file system the
+ * directory was opened from.
+ *
+ * @return A bitmask of RETRO_VFS_STAT flags, or 0 without a current entry.
+ */
+static int SDL_Libretro_VFS_DirentStat(struct retro_vfs_dir_handle* dirstream, int64_t* size, int64_t* mtime) {
+    if (!dirstream || dirstream->index >= dirstream->count || !dirstream->stat) return 0;
+
+    size_t len = SDL_strlen(dirstream->dir);
+    bool separated = len > 0 && (dirstream->dir[len - 1] == '/' || dirstream->dir[len - 1] == '\\');
+    char* path = NULL;
+    if (SDL_asprintf(&path, "%s%s%s", dirstream->dir, separated ? "" : "/", dirstream->names[dirstream->index]) < 0 || !path) return 0;
+    int flags = dirstream->stat(path, size, mtime);
+    SDL_free(path);
+
+    // Directories report no size.
+    if (size && (flags & RETRO_VFS_STAT_IS_DIRECTORY)) *size = 0;
+    return flags;
+}
+
+#ifdef SDL_LIBRETRO_VFS_HAVE_PREAD
+/**
+ * @internal
+ * Whether `len` bytes at `offset` can be addressed through the descriptor.
+ */
+static bool SDL_Libretro_VFS_PositionFits(int64_t offset, uint64_t len) {
+    if (len > (uint64_t)(SDL_MAX_SINT64 - offset)) return false;
+    int64_t end = offset + (int64_t)len;
+    off_t native = (off_t)end;
+    return (int64_t)native == end;
+}
+#endif
+
+/**
+ * @internal
+ * Read at an offset without moving the handle's position. Safe to call from
+ * several threads at once.
+ *
+ * Reads the file as it is on disk, past anything SDL is still buffering.
+ *
+ * @return The number of bytes read, 0 at or past the end of the file, or -1
+ * on error or when the handle has no file descriptor (Windows, archives).
+ */
+static int64_t SDL_Libretro_VFS_ReadAt(struct retro_vfs_file_handle* stream, void* s, uint64_t len, int64_t offset) {
+    if (!stream || !s || offset < 0) return -1;
+#ifdef SDL_LIBRETRO_VFS_HAVE_PREAD
+    if (stream->fd < 0 || !SDL_Libretro_VFS_PositionFits(offset, len)) return -1;
+    uint64_t total = 0;
+    while (total < len) {
+        ssize_t n = pread(stream->fd, (char*)s + total, (size_t)SDL_min(len - total, (uint64_t)0x40000000), (off_t)(offset + (int64_t)total));
+        if (n < 0) return total > 0 ? (int64_t)total : -1;
+        if (n == 0) break;
+        total += (uint64_t)n;
+    }
+    return (int64_t)total;
+#else
+    (void)len;
+    return -1;
+#endif
+}
+
+/**
+ * @internal
+ * Write at an offset, or append with RETRO_VFS_WRITE_AT_APPEND, without
+ * moving the handle's position. Safe to call from several threads at once.
+ *
+ * @return The number of bytes written, or -1 on error or when the handle has
+ * no file descriptor (Windows, archives).
+ */
+static int64_t SDL_Libretro_VFS_WriteAt(struct retro_vfs_file_handle* stream, const void* s, uint64_t len, int64_t offset) {
+    if (!stream || !s || len > (uint64_t)SDL_MAX_SINT64) return -1;
+#ifdef SDL_LIBRETRO_VFS_HAVE_PREAD
+    if (stream->fd < 0) return -1;
+    if (offset < 0) {
+        // Each append claims its place first, so appends from several threads
+        // land whole, one after the other.
+        SDL_LockSpinlock(&stream->appendLock);
+        offset = stream->appendEnd;
+        if (SDL_Libretro_VFS_PositionFits(offset, len)) stream->appendEnd += (int64_t)len;
+        SDL_UnlockSpinlock(&stream->appendLock);
+    }
+    if (!SDL_Libretro_VFS_PositionFits(offset, len)) return -1;
+    uint64_t total = 0;
+    while (total < len) {
+        ssize_t n = pwrite(stream->fd, (const char*)s + total, (size_t)SDL_min(len - total, (uint64_t)0x40000000), (off_t)(offset + (int64_t)total));
+        if (n <= 0) break;
+        total += (uint64_t)n;
+    }
+    return total > 0 ? (int64_t)total : -1;
+#else
+    (void)offset;
+    return -1;
+#endif
+}
+
+/**
  * Set the Virtual File System the core uses for file access.
  *
  * The interface is copied, so it doesn't need to outlive this call. With the
@@ -491,6 +934,12 @@ static int SDL_Libretro_VFS_Closedir(struct retro_vfs_dir_handle* dirstream) {
  * SDL3 implementation, and passing NULL restores the SDL3 VFS entirely. When
  * built with SDL_LIBRETRO_DISABLE_VFS, the interface is used as-is and NULL
  * leaves the core without a VFS.
+ *
+ * The SDL3 implementation covers VFS API v6. Its `dirent_stat`, `read_at` and
+ * `write_at` only understand its own handles, so they aren't paired with a
+ * custom `readdir`, `read` or `write`: provide your own, or the core is told
+ * the interface stops at the version before them (v4 or v5). The same goes
+ * for any v5 or v6 member left NULL with SDL_LIBRETRO_DISABLE_VFS.
  *
  * Call this before loading a core, as cores request the VFS when loading.
  *
@@ -531,6 +980,18 @@ void SDL_Libretro_SetVFS(SDL_Libretro* lr, void* vfs_interface) {
     lr->vfs_interface.dirent_is_dir = vfs->dirent_is_dir != NULL ? vfs->dirent_is_dir : &SDL_Libretro_VFS_DirentIsDir;
     lr->vfs_interface.closedir = vfs->closedir != NULL ? vfs->closedir : &SDL_Libretro_VFS_Closedir;
     lr->vfs_interface.stat_64 = vfs->stat_64 != NULL ? vfs->stat_64 : &SDL_Libretro_VFS_Stat64;
+    lr->vfs_interface.set_readonly = vfs->set_readonly != NULL ? vfs->set_readonly : &SDL_Libretro_VFS_SetReadonly;
+    lr->vfs_interface.get_mtime = vfs->get_mtime != NULL ? vfs->get_mtime : &SDL_Libretro_VFS_GetMtime;
+    lr->vfs_interface.set_mtime = vfs->set_mtime != NULL ? vfs->set_mtime : &SDL_Libretro_VFS_SetMtime;
+    lr->vfs_interface.copy_begin = vfs->copy_begin != NULL ? vfs->copy_begin : &SDL_Libretro_VFS_CopyBegin;
+    lr->vfs_interface.copy_step = vfs->copy_step != NULL ? vfs->copy_step : &SDL_Libretro_VFS_CopyStep;
+    lr->vfs_interface.copy_close = vfs->copy_close != NULL ? vfs->copy_close : &SDL_Libretro_VFS_CopyClose;
+
+    // These came after custom interfaces were written, and only understand SDL
+    // VFS handles: a custom readdir, read or write means the handles aren't.
+    lr->vfs_interface.dirent_stat = vfs->dirent_stat != NULL ? vfs->dirent_stat : (vfs->readdir != NULL ? NULL : &SDL_Libretro_VFS_DirentStat);
+    lr->vfs_interface.read_at = vfs->read_at != NULL ? vfs->read_at : (vfs->read != NULL ? NULL : &SDL_Libretro_VFS_ReadAt);
+    lr->vfs_interface.write_at = vfs->write_at != NULL ? vfs->write_at : (vfs->write != NULL ? NULL : &SDL_Libretro_VFS_WriteAt);
 }
 
 #else /* SDL_LIBRETRO_DISABLE_VFS */
@@ -545,6 +1006,12 @@ void SDL_Libretro_SetVFS(SDL_Libretro* lr, void* vfs_interface) {
  * SDL3 implementation, and passing NULL restores the SDL3 VFS entirely. When
  * built with SDL_LIBRETRO_DISABLE_VFS, the interface is used as-is and NULL
  * leaves the core without a VFS.
+ *
+ * The SDL3 implementation covers VFS API v6. Its `dirent_stat`, `read_at` and
+ * `write_at` only understand its own handles, so they aren't paired with a
+ * custom `readdir`, `read` or `write`: provide your own, or the core is told
+ * the interface stops at the version before them (v4 or v5). The same goes
+ * for any v5 or v6 member left NULL with SDL_LIBRETRO_DISABLE_VFS.
  *
  * Call this before loading a core, as cores request the VFS when loading.
  *

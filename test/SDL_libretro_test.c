@@ -2983,6 +2983,87 @@ static int SDLCALL test_PhysFSForeignMount(void *arg) {
 #endif
 }
 
+static int SDLCALL test_PhysFSVFSNewer(void *arg) {
+    (void)arg;
+#if !defined(TEST_CORE_PATH) || !defined(TEST_FULLPATH_ZIP_PATH) || !defined(TEST_CONTENT_PATH) || defined(SDL_LIBRETRO_DISABLE_VFS)
+    return TEST_SKIPPED;
+#else
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_Window* window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, NULL);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetRenderer(lr, renderer);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds");
+
+    // The PhysFS overrides still make up a whole v6 interface.
+    const struct retro_vfs_interface* vfs = &lr->vfs_interface;
+    struct retro_vfs_interface_info info = { 6, NULL };
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &info) == true && info.required_interface_version == 6,
+        "The PhysFS VFS is answered with v6, got v%u", info.required_interface_version);
+
+    const char* entry = SDL_LIBRETRO_PHYSFS_MOUNT_POINT "/game.vfs";
+    size_t expectedSize = 0;
+    void* expected = SDL_LoadFile(TEST_CONTENT_PATH, &expectedSize);
+    SDLTest_AssertCheck(expected != NULL, "Expected content available");
+
+    // Archive entries are read-only, and stay that way.
+    int64_t size = -1, mtime = -1;
+    SDLTest_AssertCheck(vfs->stat_64(entry, &size) == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_READONLY) && size == (int64_t)expectedSize,
+        "stat_64 reports the archive entry read-only");
+    SDLTest_AssertCheck(vfs->get_mtime(entry, &mtime) == 0 && mtime > 0, "get_mtime reports the entry's time, got %" SDL_PRIs64, mtime);
+    SDLTest_AssertCheck(vfs->set_readonly(entry, 0) == -1, "set_readonly fails on an archive entry");
+    SDLTest_AssertCheck(vfs->set_mtime(entry, 1000000000) == -1, "set_mtime fails on an archive entry");
+
+    // dirent_stat stats the entry inside the archive.
+    struct retro_vfs_dir_handle* d = vfs->opendir(SDL_LIBRETRO_PHYSFS_MOUNT_POINT, false);
+    SDLTest_AssertCheck(d != NULL && vfs->readdir(d) == true, "The mount point lists an entry");
+    if (d) {
+        int64_t entrySize = -1, entryTime = -1;
+        SDLTest_AssertCheck(SDL_strcmp(vfs->dirent_get_name(d), "game.vfs") == 0, "The entry is game.vfs");
+        SDLTest_AssertCheck(vfs->dirent_stat(d, &entrySize, &entryTime) == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_READONLY),
+            "dirent_stat reports the archive entry read-only");
+        SDLTest_AssertCheck(entrySize == (int64_t)expectedSize && entryTime == mtime, "dirent_stat reports the entry's size and time");
+        vfs->closedir(d);
+    }
+
+    // There is no descriptor behind an archive entry: the core seeks and reads.
+    struct retro_vfs_file_handle* h = vfs->open(entry, RETRO_VFS_FILE_ACCESS_READ, 0);
+    char buf[4];
+    SDLTest_AssertCheck(h != NULL && vfs->read_at(h, buf, sizeof(buf), 0) == -1, "read_at fails on an archive entry");
+    SDLTest_AssertCheck(h != NULL && vfs->write_at(h, "a", 1, 0) == -1, "write_at fails on an archive entry");
+    SDLTest_AssertCheck(h != NULL && vfs->read(h, buf, sizeof(buf)) == (int64_t)sizeof(buf), "read still works on it");
+    if (h) vfs->close(h);
+
+    // An entry can be copied out of the archive, but not onto itself.
+    char dst[1024];
+    SDL_snprintf(dst, sizeof(dst), "%stest_physfs_copy.bin", SDL_GetBasePath());
+    SDL_RemovePath(dst);
+    SDLTest_AssertCheck(vfs->copy_begin(entry, entry, RETRO_VFS_COPY_OVERWRITE) == NULL, "copy_begin of an entry onto itself fails");
+    struct retro_vfs_copy_handle* copy = vfs->copy_begin(entry, dst, 0);
+    int64_t done = -1, total = -1;
+    SDLTest_AssertCheck(copy != NULL && vfs->copy_step(copy, 0, &done, &total) == RETRO_VFS_COPY_DONE, "The entry copies out of the archive");
+    SDLTest_AssertCheck(done == (int64_t)expectedSize && total == (int64_t)expectedSize, "The whole entry was copied");
+    SDLTest_AssertCheck(vfs->copy_close(copy) == 0, "copy_close reports the finished copy");
+    size_t copiedSize = 0;
+    void* copied = SDL_LoadFile(dst, &copiedSize);
+    SDLTest_AssertCheck(copied != NULL && expected != NULL && copiedSize == expectedSize && SDL_memcmp(copied, expected, expectedSize) == 0,
+        "The copy matches the zipped file");
+    SDL_free(copied);
+    SDL_free(expected);
+    SDL_RemovePath(dst);
+
+    SDL_Libretro_PhysFS_Quit(lr);
+    SDL_Libretro_Destroy(lr);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_PhysFSBlockExtract(void *arg) {
 #ifndef TEST_CORE_PATH
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
@@ -5369,6 +5450,361 @@ static int SDLCALL test_VFSContract(void *arg) {
 #endif
 }
 
+static int SDLCALL test_VFSMetadata(void *arg) {
+    (void)arg;
+#ifdef SDL_LIBRETRO_DISABLE_VFS
+    return TEST_SKIPPED;
+#else
+    char dir[1024], path[1024], sub[1024], missing[1024];
+    SDL_snprintf(dir, sizeof(dir), "%stest_vfs_metadata", SDL_GetBasePath());
+    SDL_snprintf(path, sizeof(path), "%s/file.bin", dir);
+    SDL_snprintf(sub, sizeof(sub), "%s/sub", dir);
+    SDL_snprintf(missing, sizeof(missing), "%s/missing.bin", dir);
+    SDL_Libretro_VFS_SetReadonly(path, 0);
+    SDL_RemovePath(path);
+    SDL_RemovePath(sub);
+    SDL_RemovePath(dir);
+    SDLTest_AssertCheck(SDL_CreateDirectory(sub) && SDL_SaveFile(path, "0123", 4), "Directory, subdirectory and file created");
+
+    // set_readonly: reflected by the stat flag, and undone again.
+    SDLTest_AssertCheck((SDL_Libretro_VFS_Stat64(path, NULL) & RETRO_VFS_STAT_IS_READONLY) == 0, "A new file isn't read-only");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(path, 1) == 0, "set_readonly(1) succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Stat64(path, NULL) == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_READONLY), "stat_64 reports the file read-only");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Stat(path, NULL) == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_READONLY), "stat reports the file read-only");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(path, 1) == 0, "set_readonly(1) again succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(missing, 1) == -1, "set_readonly on a missing path returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(NULL, 1) == -1 && SDL_Libretro_VFS_SetReadonly("", 1) == -1, "set_readonly without a path returns -1");
+
+    // set_mtime and get_mtime round-trip whole seconds, on directories too.
+    int64_t mtime = 0;
+    SDLTest_AssertCheck(SDL_Libretro_VFS_GetMtime(path, &mtime) == 0 && mtime > 1000000000, "get_mtime reports a recent time, got %" SDL_PRIs64, mtime);
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetMtime(path, 1000000000) == 0, "set_mtime succeeds, on a read-only file too");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_GetMtime(path, &mtime) == 0 && mtime == 1000000000, "get_mtime reads the time back, got %" SDL_PRIs64, mtime);
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetMtime(sub, 86400) == 0 && SDL_Libretro_VFS_GetMtime(sub, &mtime) == 0 && mtime == 86400,
+        "The time of a directory round-trips, got %" SDL_PRIs64, mtime);
+    mtime = 77;
+    SDLTest_AssertCheck(SDL_Libretro_VFS_GetMtime(missing, &mtime) == -1 && mtime == 77, "get_mtime on a missing path returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_GetMtime(path, NULL) == -1 && SDL_Libretro_VFS_GetMtime(NULL, &mtime) == -1, "get_mtime without a path or output returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetMtime(missing, 5) == -1, "set_mtime on a missing path returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetMtime(NULL, 5) == -1 && SDL_Libretro_VFS_SetMtime("", 5) == -1, "set_mtime without a path returns -1");
+
+    // dirent_stat: only valid on the entry readdir last returned.
+    int64_t size = -1;
+    SDLTest_AssertCheck(SDL_Libretro_VFS_DirentStat(NULL, &size, &mtime) == 0, "dirent_stat without a handle returns 0");
+    struct retro_vfs_dir_handle* d = SDL_Libretro_VFS_Opendir(dir, false);
+    SDLTest_AssertCheck(d != NULL && SDL_Libretro_VFS_DirentStat(d, &size, &mtime) == 0, "dirent_stat before readdir returns 0");
+    int seen = 0;
+    while (d && SDL_Libretro_VFS_Readdir(d)) {
+        const char* name = SDL_Libretro_VFS_DirentGetName(d);
+        size = -1;
+        mtime = -1;
+        int flags = SDL_Libretro_VFS_DirentStat(d, &size, &mtime);
+        if (name && SDL_strcmp(name, "sub") == 0) {
+            SDLTest_AssertCheck(flags == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY), "'sub' stats as a directory, got %d", flags);
+            SDLTest_AssertCheck(size == 0 && mtime == 86400, "'sub' has no size and its time, got %" SDL_PRIs64 " and %" SDL_PRIs64, size, mtime);
+            seen++;
+        }
+        else if (name && SDL_strcmp(name, "file.bin") == 0) {
+            SDLTest_AssertCheck(flags == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_READONLY), "'file.bin' stats as a read-only file, got %d", flags);
+            SDLTest_AssertCheck(size == 4 && mtime == 1000000000, "'file.bin' has its size and time, got %" SDL_PRIs64 " and %" SDL_PRIs64, size, mtime);
+            SDLTest_AssertCheck(SDL_Libretro_VFS_DirentStat(d, NULL, NULL) == flags, "dirent_stat accepts NULL outputs");
+            seen++;
+        }
+    }
+    SDLTest_AssertCheck(seen == 2, "Both entries were stat'ed");
+    if (d) SDL_Libretro_VFS_Closedir(d);
+
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(path, 0) == 0, "set_readonly(0) succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Stat64(path, NULL) == RETRO_VFS_STAT_IS_VALID, "The file is writable again");
+    struct retro_vfs_file_handle* h = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+    SDLTest_AssertCheck(h != NULL, "The file opens for writing again");
+    if (h) SDL_Libretro_VFS_Close(h);
+
+    // A read-only directory is flagged as well.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(sub, 1) == 0 &&
+        SDL_Libretro_VFS_Stat64(sub, NULL) == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY | RETRO_VFS_STAT_IS_READONLY),
+        "set_readonly works on a directory");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(sub, 0) == 0, "The directory is writable again");
+
+    SDL_RemovePath(path);
+    SDL_RemovePath(sub);
+    SDL_RemovePath(dir);
+    return TEST_COMPLETED;
+#endif
+}
+
+static int SDLCALL test_VFSCopy(void *arg) {
+    (void)arg;
+#ifdef SDL_LIBRETRO_DISABLE_VFS
+    return TEST_SKIPPED;
+#else
+    char dir[1024], src[1024], dst[1024], empty[1024], nestedA[1024], nestedB[1024], nested[1024], under[1024];
+    SDL_snprintf(dir, sizeof(dir), "%stest_vfs_copy", SDL_GetBasePath());
+    SDL_snprintf(src, sizeof(src), "%s/src.bin", dir);
+    SDL_snprintf(dst, sizeof(dst), "%s/dst.bin", dir);
+    SDL_snprintf(empty, sizeof(empty), "%s/empty.bin", dir);
+    SDL_snprintf(nestedA, sizeof(nestedA), "%s/a", dir);
+    SDL_snprintf(nestedB, sizeof(nestedB), "%s/a/b", dir);
+    SDL_snprintf(nested, sizeof(nested), "%s/a/b/copy.bin", dir);
+    SDL_snprintf(under, sizeof(under), "%s/src.bin/copy.bin", dir);
+    SDL_Libretro_VFS_SetReadonly(dst, 0);
+    const char* cleanup[] = { nested, nestedB, nestedA, src, dst, empty, dir };
+    for (size_t i = 0; i < SDL_arraysize(cleanup); i++) SDL_RemovePath(cleanup[i]);
+
+    unsigned char data[10000];
+    for (size_t i = 0; i < sizeof(data); i++) data[i] = (unsigned char)(i * 7);
+    SDLTest_AssertCheck(SDL_CreateDirectory(dir) && SDL_SaveFile(src, data, sizeof(data)) && SDL_SaveFile(empty, "", 0), "Source files written");
+
+    // Everything that can be checked up front fails in copy_begin.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(NULL, dst, 0) == NULL && SDL_Libretro_VFS_CopyBegin(src, NULL, 0) == NULL &&
+        SDL_Libretro_VFS_CopyBegin("", dst, 0) == NULL && SDL_Libretro_VFS_CopyBegin(src, "", 0) == NULL, "copy_begin without a path fails");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(dst, src, RETRO_VFS_COPY_OVERWRITE) == NULL, "copy_begin from a missing source fails");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(dir, dst, 0) == NULL, "copy_begin from a directory fails");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, dir, RETRO_VFS_COPY_OVERWRITE) == NULL, "copy_begin onto a directory fails");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, src, RETRO_VFS_COPY_OVERWRITE) == NULL, "copy_begin onto the source fails");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, under, 0) == NULL, "copy_begin under a file fails");
+    SDLTest_AssertCheck(SDL_GetPathInfo(dst, NULL) == false, "Failed starts leave no destination");
+    size_t size = 0;
+    void* loaded = SDL_LoadFile(src, &size);
+    SDLTest_AssertCheck(loaded != NULL && size == sizeof(data) && SDL_memcmp(loaded, data, size) == 0, "Failed starts leave the source alone");
+    SDL_free(loaded);
+
+    // A copy advances by at most the budget of each step.
+    int64_t done = -1, total = -1;
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyStep(NULL, 0, &done, &total) == RETRO_VFS_COPY_FAILED, "copy_step without a handle fails");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyClose(NULL) == -1, "copy_close without a handle returns -1");
+    struct retro_vfs_copy_handle* copy = SDL_Libretro_VFS_CopyBegin(src, dst, 0);
+    SDLTest_AssertCheck(copy != NULL, "copy_begin starts a copy");
+    if (copy) {
+        SDLTest_AssertCheck(SDL_Libretro_VFS_CopyStep(copy, 3000, &done, &total) == RETRO_VFS_COPY_RUNNING && done == 3000 && total == 10000,
+            "The first step moves its budget, got %" SDL_PRIs64 " of %" SDL_PRIs64, done, total);
+        SDLTest_AssertCheck(SDL_Libretro_VFS_CopyStep(copy, 1, &done, NULL) == RETRO_VFS_COPY_RUNNING && done == 3001, "A one-byte step moves one byte");
+        SDLTest_AssertCheck(SDL_Libretro_VFS_CopyStep(copy, 0, &done, &total) == RETRO_VFS_COPY_DONE && done == 10000 && total == 10000,
+            "The default budget finishes the copy, got %" SDL_PRIs64, done);
+        SDLTest_AssertCheck(SDL_Libretro_VFS_CopyStep(copy, 0, NULL, NULL) == RETRO_VFS_COPY_DONE, "A finished copy stays done");
+        SDLTest_AssertCheck(SDL_Libretro_VFS_CopyClose(copy) == 0, "copy_close reports the finished copy");
+    }
+    loaded = SDL_LoadFile(dst, &size);
+    SDLTest_AssertCheck(loaded != NULL && size == sizeof(data) && SDL_memcmp(loaded, data, size) == 0, "The destination matches the source");
+    SDL_free(loaded);
+
+    // An existing destination needs RETRO_VFS_COPY_OVERWRITE, read-only or not.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, dst, 0) == NULL, "copy_begin onto an existing file fails");
+    SDLTest_AssertCheck(SDL_GetPathInfo(dst, NULL) == true, "The existing destination is kept");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_SetReadonly(dst, 1) == 0, "Destination made read-only");
+    copy = SDL_Libretro_VFS_CopyBegin(empty, dst, RETRO_VFS_COPY_OVERWRITE);
+    SDLTest_AssertCheck(copy != NULL, "copy_begin overwrites a read-only file");
+    if (copy) {
+        SDLTest_AssertCheck(SDL_Libretro_VFS_CopyStep(copy, 0, &done, &total) == RETRO_VFS_COPY_DONE && done == 0 && total == 0, "An empty file copies in one step");
+        SDLTest_AssertCheck(SDL_Libretro_VFS_CopyClose(copy) == 0, "copy_close reports the finished copy");
+    }
+    SDL_PathInfo info;
+    SDLTest_AssertCheck(SDL_GetPathInfo(dst, &info) && info.size == 0, "The destination was replaced by the empty file");
+
+    // Closing a running copy cancels it and removes the partial destination.
+    copy = SDL_Libretro_VFS_CopyBegin(src, dst, RETRO_VFS_COPY_OVERWRITE);
+    SDLTest_AssertCheck(copy != NULL && SDL_Libretro_VFS_CopyStep(copy, 100, &done, NULL) == RETRO_VFS_COPY_RUNNING && done == 100, "A second copy is running");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyClose(copy) == -1, "copy_close on a running copy returns -1");
+    SDLTest_AssertCheck(SDL_GetPathInfo(dst, NULL) == false, "The partial destination is removed");
+
+    // Missing parent directories are created.
+    copy = SDL_Libretro_VFS_CopyBegin(src, nested, 0);
+    SDLTest_AssertCheck(copy != NULL && SDL_Libretro_VFS_CopyStep(copy, SDL_MAX_SINT64, &done, NULL) == RETRO_VFS_COPY_DONE && done == 10000,
+        "A copy into missing directories finishes in one large step");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyClose(copy) == 0, "copy_close reports the finished copy");
+    loaded = SDL_LoadFile(nested, &size);
+    SDLTest_AssertCheck(loaded != NULL && size == sizeof(data) && SDL_memcmp(loaded, data, size) == 0, "The nested destination matches the source");
+    SDL_free(loaded);
+
+    for (size_t i = 0; i < SDL_arraysize(cleanup); i++) SDL_RemovePath(cleanup[i]);
+    return TEST_COMPLETED;
+#endif
+}
+
+#ifndef SDL_LIBRETRO_DISABLE_VFS
+/* Appends fixed-size records of one letter through the shared handle. */
+static int SDLCALL test_VFSAppendThread(void* userdata) {
+    void** args = (void**)userdata;
+    char record[64];
+    SDL_memset(record, *(const char*)args[1], sizeof(record));
+    for (int i = 0; i < 50; i++) {
+        if (SDL_Libretro_VFS_WriteAt((struct retro_vfs_file_handle*)args[0], record, sizeof(record), RETRO_VFS_WRITE_AT_APPEND) != (int64_t)sizeof(record)) return 1;
+    }
+    return 0;
+}
+#endif
+
+static int SDLCALL test_VFSPositional(void *arg) {
+    (void)arg;
+#ifdef SDL_LIBRETRO_DISABLE_VFS
+    return TEST_SKIPPED;
+#else
+    char path[1024];
+    char buf[16] = {0};
+    SDL_snprintf(path, sizeof(path), "%stest_vfs_positional.bin", SDL_GetBasePath());
+    SDLTest_AssertCheck(SDL_SaveFile(path, "0123456789", 10) == true, "File written");
+
+    struct retro_vfs_file_handle* ro = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+    struct retro_vfs_file_handle* rw = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING, 0);
+    SDLTest_AssertCheck(ro != NULL && rw != NULL, "VFS open succeeded");
+    if (!ro || !rw) return TEST_ABORTED;
+
+    // Bad arguments fail everywhere.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(NULL, buf, 1, 0) == -1 && SDL_Libretro_VFS_ReadAt(ro, NULL, 1, 0) == -1, "read_at without a handle or buffer returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, 1, -1) == -1, "read_at at a negative offset returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(NULL, "a", 1, 0) == -1 && SDL_Libretro_VFS_WriteAt(rw, NULL, 1, 0) == -1, "write_at without a handle or buffer returns -1");
+
+#ifdef SDL_LIBRETRO_VFS_HAVE_PREAD
+    // read_at leaves the handle's position alone.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Seek(ro, 2, RETRO_VFS_SEEK_POSITION_START) == 0, "Seek to 2");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, 4, 5) == 4 && SDL_memcmp(buf, "5678", 4) == 0, "read_at reads 4 bytes at 5");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Tell(ro) == 2, "read_at kept the position");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Read(ro, buf, 2) == 2 && SDL_memcmp(buf, "23", 2) == 0, "read continues from the position");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, sizeof(buf), 8) == 2 && SDL_memcmp(buf, "89", 2) == 0, "read_at stops at the end of the file");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, 4, 10) == 0 && SDL_Libretro_VFS_ReadAt(ro, buf, 4, 1000) == 0, "read_at at or past the end returns 0");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, 4, SDL_MAX_SINT64) == -1, "read_at past the addressable range returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(ro, "AB", 2, 0) == -1, "write_at on a read-only handle returns -1");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(ro, "AB", 2, RETRO_VFS_WRITE_AT_APPEND) == -1, "Appending on a read-only handle returns -1");
+
+    // write_at leaves the position alone too, and is seen by read_at.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(rw, "AB", 2, 3) == 2, "write_at writes 2 bytes at 3");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Tell(rw) == 0, "write_at kept the position");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, 10, 0) == 10 && SDL_memcmp(buf, "012AB56789", 10) == 0, "read_at on another handle sees the write");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(rw, "", 0, 0) == -1, "write_at of nothing returns -1");
+
+    // Appends start at the end of the file as it was opened, one after another.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(rw, "XY", 2, RETRO_VFS_WRITE_AT_APPEND) == 2, "First append succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(rw, "Z", 1, RETRO_VFS_WRITE_AT_APPEND) == 1, "Second append succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(rw, buf, sizeof(buf), 8) == 5 && SDL_memcmp(buf, "89XYZ", 5) == 0, "The appends follow the original end");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_Size(rw) == 13, "The file grew to 13 bytes");
+
+    // A write-only handle can't be read at.
+    struct retro_vfs_file_handle* wo = SDL_Libretro_VFS_Open(path, RETRO_VFS_FILE_ACCESS_WRITE, 0);
+    SDLTest_AssertCheck(wo != NULL && SDL_Libretro_VFS_ReadAt(wo, buf, 1, 0) == -1, "read_at on a write-only handle returns -1");
+
+    // Appends from several threads each land whole.
+    char letters[4] = { 'a', 'b', 'c', 'd' };
+    void* threadArgs[4][2];
+    SDL_Thread* threads[4];
+    for (int i = 0; i < 4; i++) {
+        threadArgs[i][0] = wo;
+        threadArgs[i][1] = &letters[i];
+        threads[i] = SDL_CreateThread(test_VFSAppendThread, "vfs_append", threadArgs[i]);
+    }
+    for (int i = 0; i < 4; i++) {
+        int status = 1;
+        SDL_WaitThread(threads[i], &status);
+        SDLTest_AssertCheck(status == 0, "Append thread %d wrote every record", i);
+    }
+    int counts[4] = {0};
+    bool whole = true;
+    for (int i = 0; i < 200 && wo; i++) {
+        char record[64];
+        if (SDL_Libretro_VFS_ReadAt(ro, record, sizeof(record), (int64_t)i * 64) != 64) { whole = false; break; }
+        for (size_t j = 1; j < sizeof(record); j++) whole = whole && record[j] == record[0];
+        if (record[0] >= 'a' && record[0] <= 'd') counts[record[0] - 'a']++;
+    }
+    SDLTest_AssertCheck(whole && counts[0] == 50 && counts[1] == 50 && counts[2] == 50 && counts[3] == 50, "All 200 records landed whole");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, 1, 200 * 64) == 0, "Nothing follows the records");
+    if (wo) SDL_Libretro_VFS_Close(wo);
+#else
+    // No positional I/O here: the core is told to seek and read instead.
+    SDLTest_AssertCheck(SDL_Libretro_VFS_ReadAt(ro, buf, 4, 0) == -1, "read_at is unsupported");
+    SDLTest_AssertCheck(SDL_Libretro_VFS_WriteAt(rw, "AB", 2, 0) == -1, "write_at is unsupported");
+#endif
+
+    SDL_Libretro_VFS_Close(ro);
+    SDL_Libretro_VFS_Close(rw);
+    SDL_RemovePath(path);
+    return TEST_COMPLETED;
+#endif
+}
+
+#ifndef SDL_LIBRETRO_DISABLE_VFS
+/* Custom VFS callbacks that defer to the SDL VFS. */
+static bool test_VFSReaddirCustom(struct retro_vfs_dir_handle* dirstream) {
+    return SDL_Libretro_VFS_Readdir(dirstream);
+}
+static int64_t test_VFSReadCustom(struct retro_vfs_file_handle* stream, void* s, uint64_t len) {
+    return SDL_Libretro_VFS_Read(stream, s, len);
+}
+static int64_t test_VFSWriteCustom(struct retro_vfs_file_handle* stream, const void* s, uint64_t len) {
+    return SDL_Libretro_VFS_Write(stream, s, len);
+}
+#endif
+
+static int SDLCALL test_VFSVersion(void *arg) {
+    (void)arg;
+#ifdef SDL_LIBRETRO_DISABLE_VFS
+    return TEST_SKIPPED;
+#else
+    SDL_Libretro* lr = SDL_Libretro_Create();
+
+    // The SDL VFS provides every callback up to v6, whichever version is asked for.
+    for (uint32_t want = 1; want <= 6; want++) {
+        struct retro_vfs_interface_info info = { want, NULL };
+        SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &info) == true, "GET_VFS_INTERFACE v%u succeeds", want);
+        SDLTest_AssertCheck(info.required_interface_version == 6 && info.iface == &lr->vfs_interface, "v%u is answered with v6, got v%u", want, info.required_interface_version);
+    }
+    const struct retro_vfs_interface* vfs = &lr->vfs_interface;
+    SDLTest_AssertCheck(vfs->set_readonly && vfs->get_mtime && vfs->set_mtime && vfs->copy_begin && vfs->copy_step && vfs->copy_close && vfs->dirent_stat,
+        "Every v5 callback is provided");
+    SDLTest_AssertCheck(vfs->read_at && vfs->write_at, "Every v6 callback is provided");
+
+    // Newer versions are rejected, leaving the request untouched.
+    struct retro_vfs_interface_info newer = { 7, NULL };
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &newer) == false, "GET_VFS_INTERFACE v7 is rejected");
+    SDLTest_AssertCheck(newer.required_interface_version == 7 && newer.iface == NULL, "A rejected request is left untouched");
+
+    // A custom read or write doesn't get the SDL read_at or write_at put on its
+    // handles: the interface stops at v5.
+    struct retro_vfs_interface custom;
+    struct retro_vfs_interface_info info = { 5, NULL };
+    struct retro_vfs_interface_info six = { 6, NULL };
+    SDL_zero(custom);
+    custom.read = test_VFSReadCustom;
+    SDL_Libretro_SetVFS(lr, &custom);
+    SDLTest_AssertCheck(lr->vfs_interface.read_at == NULL && lr->vfs_interface.write_at == SDL_Libretro_VFS_WriteAt, "A custom read gets no SDL read_at");
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &info) == true && info.required_interface_version == 5,
+        "A custom read is answered with v5, got v%u", info.required_interface_version);
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &six) == false, "v6 is rejected with a custom read");
+    SDL_zero(custom);
+    custom.write = test_VFSWriteCustom;
+    SDL_Libretro_SetVFS(lr, &custom);
+    info.required_interface_version = 1;
+    SDLTest_AssertCheck(lr->vfs_interface.write_at == NULL && lr->vfs_interface.read_at == SDL_Libretro_VFS_ReadAt, "A custom write gets no SDL write_at");
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &info) == true && info.required_interface_version == 5,
+        "A custom write is answered with v5, got v%u", info.required_interface_version);
+
+    // Its own read_at and write_at bring v6 back.
+    custom.read = test_VFSReadCustom;
+    custom.read_at = SDL_Libretro_VFS_ReadAt;
+    custom.write_at = SDL_Libretro_VFS_WriteAt;
+    SDL_Libretro_SetVFS(lr, &custom);
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &six) == true && six.required_interface_version == 6,
+        "Custom read_at and write_at are answered with v6");
+
+    // A custom readdir doesn't get the SDL dirent_stat: the interface stops at v4.
+    SDL_zero(custom);
+    custom.readdir = test_VFSReaddirCustom;
+    SDL_Libretro_SetVFS(lr, &custom);
+    info.required_interface_version = 4;
+    struct retro_vfs_interface_info five = { 5, NULL };
+    SDLTest_AssertCheck(lr->vfs_interface.dirent_stat == NULL && lr->vfs_interface.copy_begin == SDL_Libretro_VFS_CopyBegin, "A custom readdir gets no SDL dirent_stat");
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &info) == true && info.required_interface_version == 4,
+        "A custom readdir is answered with v4, got v%u", info.required_interface_version);
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &five) == false, "v5 is rejected with a custom readdir");
+
+    SDL_Libretro_SetVFS(lr, NULL);
+    six.required_interface_version = 6;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &six) == true && six.required_interface_version == 6,
+        "SetVFS(NULL) restores v6");
+
+    SDL_Libretro_Destroy(lr);
+    return TEST_COMPLETED;
+#endif
+}
+
 #ifndef SDL_LIBRETRO_DISABLE_VFS
 /* A VFS open override that counts its calls, then defers to the SDL VFS. */
 static int test_vfsOpenCalls = 0;
@@ -7037,6 +7473,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
 #endif
     LIBRETRO_TEST_CASE(test_PhysFSLoadGameZipFullpath, "need_fullpath content inside a zip served via the VFS"),
     LIBRETRO_TEST_CASE(test_PhysFSForeignMount, "Archives mounted by someone else are left alone"),
+    LIBRETRO_TEST_CASE(test_PhysFSVFSNewer,    "VFS v5 and v6 callbacks on archive entries"),
     LIBRETRO_TEST_CASE(test_PhysFSBlockExtract, "block_extract cores receive the raw archive"),
     LIBRETRO_TEST_CASE(test_PhysFSBlockExtractLibrary, "block_extract library cores receive the raw archive"),
     LIBRETRO_TEST_CASE(test_PhysFSNonZip,      "PhysFS loader passes non-zip content through"),
@@ -7073,6 +7510,10 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_OSD,              "OSD message push, query, duplicate, and clear"),
     LIBRETRO_TEST_CASE(test_VFSTruncate,      "VFS truncate keeps the handle usable"),
     LIBRETRO_TEST_CASE(test_VFSContract,      "VFS open, mkdir and opendir follow the contract"),
+    LIBRETRO_TEST_CASE(test_VFSMetadata,      "VFS v5 read-only state, mtime and dirent_stat"),
+    LIBRETRO_TEST_CASE(test_VFSCopy,          "VFS v5 resumable copy"),
+    LIBRETRO_TEST_CASE(test_VFSPositional,    "VFS v6 read_at and write_at"),
+    LIBRETRO_TEST_CASE(test_VFSVersion,       "VFS version negotiation"),
     LIBRETRO_TEST_CASE(test_SetVFS,           "SetVFS overrides and PhysFS_Init routing"),
     LIBRETRO_TEST_CASE(test_Events,           "SDL event pushes: env dispatch, watches, and lifecycle"),
     LIBRETRO_TEST_CASE(test_EventsUnhandled,  "Unhandled env commands warn once and stay claimable"),
