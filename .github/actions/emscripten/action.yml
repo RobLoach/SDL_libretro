@@ -1,0 +1,23 @@
+name: Build Emscripten demo
+description: Builds the SDL_libretro web demo into build-em.
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Emscripten
+      uses: emscripten-core/setup-emsdk@v16
+      with:
+        version: 7.0.5
+        actions-cache-folder: emsdk-cache
+
+    # SDL3 comes from the FetchContent fallback in cmake/FindSDL3.cmake: the
+    # Emscripten toolchain only searches its sysroot, so find_package() does
+    # not see an SDL3 installed elsewhere through CMAKE_PREFIX_PATH.
+    - name: Build Emscripten SDL_libretro
+      shell: bash
+      run: |
+        emcmake cmake -B build-em \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DSDL_LIBRETRO_DOWNLOAD_CORES=ON \
+          -DSDL_LIBRETRO_BUILD_TESTS=OFF
+        cmake --build build-em -j

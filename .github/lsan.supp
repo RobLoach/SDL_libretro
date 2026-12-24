@@ -1,0 +1,2 @@
+# Mesa's EGL setup, inside SDL's offscreen video driver, leaks at exit.
+leak:SDL_EGL_InitializeOffscreen
