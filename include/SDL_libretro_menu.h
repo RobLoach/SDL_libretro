@@ -374,6 +374,7 @@ struct SDL_LibretroMenu {
     nk_console* hotkeysGamepadButton; /**< The Hot Keys > Gamepad submenu, disabled with the hotkeys. */
     SDL_LibretroMenuHotkey heldHotkey; /**< The Fast Forward, Slow Motion or Rewind hotkey being held, or SDL_LIBRETRO_MENU_HOTKEY_COUNT. */
     float heldSpeed; /**< The speed from before the held hotkey, restored when it's let go. */
+    SDL_Keycode capturedKey; /**< The key a Hot Keys prompt just captured, whose release ends the capture rather than running a hotkey; SDLK_UNKNOWN once it's let go or pressed again. */
 
     // Disks, rebuilt when the menu opens.
     nk_console* disksButton;
@@ -1074,11 +1075,7 @@ static void SDL_Libretro_MenuAddLoadGame(SDL_LibretroMenu* menu) {
 static void SDL_Libretro_MenuQuitClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)menu;
     (void)userdata;
-    SDL_Event event;
-    SDL_zero(event);
-    event.type = SDL_EVENT_QUIT;
-    event.quit.timestamp = SDL_GetTicksNS();
-    SDL_PushEvent(&event);
+    SDL_Libretro_MenuRequestQuit();
 }
 
 /**
@@ -1469,7 +1466,8 @@ void SDL_Libretro_SetMenuOpen(SDL_LibretroMenu* menu, bool open) {
  * Opens the menu when it is closed, or closes it when it is open.
  *
  * This is what the Menu hotkey (SDL_LIBRETRO_MENU_HOTKEY_MENU; F1 and the
- * gamepad Guide button by default) does in SDL_Libretro_HandleMenuEvent().
+ * gamepad Guide button by default) does in SDL_Libretro_HandleMenuEvent(),
+ * except that the hotkey leaves the menu open while no game is running.
  *
  * @param menu the menu to toggle. NULL is ignored.
  *
@@ -1486,7 +1484,9 @@ void SDL_Libretro_ToggleMenu(SDL_LibretroMenu* menu) {
  * SDL_Libretro_HandleEvent().
  *
  * The Menu hotkey (F1 and the gamepad Guide button by default) flips the
- * menu open or closed, and is always consumed. While the menu is closed, the
+ * menu open or closed, and is always consumed. It leaves the menu open
+ * while there is no game to resume, and while its key is typed into a text
+ * field. While the menu is closed, the
  * other hotkeys (see SDL_LibretroMenuHotkey) run their actions and are
  * consumed too, unless they're disabled with
  * SDL_Libretro_SetMenuHotkeysEnabled() or Settings > Hot Keys > Disable
@@ -1537,13 +1537,28 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
 
     // Hotkeys. Both edges of a hotkey are consumed so the core never sees an
     // unmatched press. The Menu hotkey toggles on release, even with hotkeys
-    // disabled, except while a Hot Keys prompt is capturing it.
+    // disabled, except while a Hot Keys prompt is capturing it, or while its
+    // key is being typed into a text field. With no game to resume it only
+    // opens the menu.
     bool pressed = false;
     SDL_LibretroMenuHotkey hotkey = SDL_Libretro_MenuFindHotkey(menu, event, &pressed);
-    bool capturing = menu->open && nk_console_active_parent(menu->console)->type == NK_CONSOLE_INPUT;
+    nk_console_widget_type activeType = menu->open ? nk_console_active_parent(menu->console)->type : NK_CONSOLE_UNKNOWN;
+    bool capturing = activeType == NK_CONSOLE_INPUT;
+    bool isKey = (event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP);
+    bool typing = isKey && activeType == NK_CONSOLE_TEXTEDIT;
     bool repeat = (event->type == SDL_EVENT_KEY_DOWN && event->key.repeat);
-    if (hotkey == SDL_LIBRETRO_MENU_HOTKEY_MENU && !capturing) {
-        if (!pressed) {
+
+    // A Hot Keys prompt captures a character key while it's still down. Its
+    // release belongs to the prompt, not to the hotkey it was just bound to;
+    // a fresh press makes it a hotkey's again.
+    bool captureRelease = false;
+    if (isKey && !repeat && menu->capturedKey != SDLK_UNKNOWN && SDL_Libretro_MenuNormalizeKey(event->key.key) == menu->capturedKey) {
+        captureRelease = !pressed;
+        menu->capturedKey = SDLK_UNKNOWN;
+    }
+
+    if (hotkey == SDL_LIBRETRO_MENU_HOTKEY_MENU && !capturing && !typing && !captureRelease) {
+        if (!pressed && (!menu->open || SDL_Libretro_IsGameReady(menu->lr))) {
             SDL_Libretro_ToggleMenu(menu);
         }
         return true;
@@ -1553,7 +1568,7 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
         if (hotkey == SDL_LIBRETRO_MENU_HOTKEY_COUNT || menu->hotkeysDisabled) {
             return false;
         }
-        if (!repeat) {
+        if (!repeat && !captureRelease) {
             SDL_Libretro_MenuRunHotkey(menu, hotkey, pressed);
         }
         return true;
