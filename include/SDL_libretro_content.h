@@ -964,14 +964,25 @@ static bool SDL_Libretro_LoadGameStream(SDL_Libretro* lr, SDL_IOStream* src, con
     // The core wants a real file: spill the stream to the temp directory and
     // load from there. The content keeps the identity of `path`, so save files
     // are named after it rather than the temp file.
-    // A running game that was spilled itself is unloaded first, so reloading
-    // the same content finds its file name free again.
-    if (lr->core.contentTempPath[0] != '\0') {
-        SDL_Libretro_UnloadGame(lr);
-    }
     char tempPath[SDL_LIBRETRO_MAX_PATH];
     if (!SDL_Libretro_SpillToTempFile(lr, src, path, closeio, tempPath, sizeof(tempPath))) {
         return false;
+    }
+
+    // Reloading the running content spills beside its own temp file. Now that
+    // the spill can't fail anymore, unload the game and take over its name, as
+    // cores can name their own files after it.
+    char name[SDL_LIBRETRO_MAX_PATH];
+    char previousPath[SDL_LIBRETRO_MAX_PATH];
+    SDL_strlcpy(previousPath, lr->core.contentTempPath, sizeof(previousPath));
+    if (previousPath[0] != '\0' && SDL_Libretro_GetFileName(name, sizeof(name), path, true) > 0) {
+        const char* previousName = SDL_strrchr(previousPath, '/');
+        if (SDL_strcmp(previousName ? previousName + 1 : previousPath, name) == 0) {
+            SDL_Libretro_UnloadGame(lr);
+            if (!SDL_GetPathInfo(previousPath, NULL) && SDL_RenamePath(tempPath, previousPath)) {
+                SDL_strlcpy(tempPath, previousPath, sizeof(tempPath));
+            }
+        }
     }
 
     // The temp path is recorded only after the load, so the UnloadGame inside
