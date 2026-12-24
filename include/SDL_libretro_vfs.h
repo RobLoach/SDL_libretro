@@ -66,8 +66,7 @@ extern int ftruncate64(int fd, __off64_t length);
 #endif
 
 // SDL's filesystem API can't tell or change the read-only state, nor set the
-// modification time, so those go through the C runtime. Positional I/O needs
-// pread() and pwrite(), which glibc hides without POSIX.1-2008.
+// modification time, so those go through the C runtime.
 #if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
 #include <io.h>
 #include <sys/stat.h>
@@ -77,8 +76,16 @@ extern int ftruncate64(int fd, __off64_t length);
 #include <sys/stat.h>
 #include <utime.h>
 #define SDL_LIBRETRO_VFS_HAVE_STAT
-#if !defined(__GLIBC__) || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L)
 #define SDL_LIBRETRO_VFS_HAVE_PREAD
+// As with ftruncate(), glibc hides pread() and pwrite() without POSIX.1-2008.
+#if defined(__GLIBC__) && !(defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L)
+extern ssize_t pread64(int fd, void* buffer, size_t count, __off64_t offset);
+extern ssize_t pwrite64(int fd, const void* buffer, size_t count, __off64_t offset);
+#define SDL_LIBRETRO_VFS_PREAD(fd, buffer, count, offset) pread64(fd, buffer, count, (__off64_t)(offset))
+#define SDL_LIBRETRO_VFS_PWRITE(fd, buffer, count, offset) pwrite64(fd, buffer, count, (__off64_t)(offset))
+#else
+#define SDL_LIBRETRO_VFS_PREAD(fd, buffer, count, offset) pread(fd, buffer, count, (off_t)(offset))
+#define SDL_LIBRETRO_VFS_PWRITE(fd, buffer, count, offset) pwrite(fd, buffer, count, (off_t)(offset))
 #endif
 #endif
 
@@ -757,7 +764,7 @@ fail:
  *
  * @return A handle to step and close, or NULL if the source isn't a regular
  * file, the destination is a directory or exists without
- * RETRO_VFS_COPY_OVERWRITE, or both are the same path.
+ * RETRO_VFS_COPY_OVERWRITE, or both are the same file.
  */
 static struct retro_vfs_copy_handle* SDL_Libretro_VFS_CopyBegin(const char* src, const char* dst, unsigned flags) {
     if (!src || !*src || !dst || !*dst) return NULL;
@@ -765,6 +772,14 @@ static struct retro_vfs_copy_handle* SDL_Libretro_VFS_CopyBegin(const char* src,
     if (SDL_strcasecmp(src, dst) == 0) return NULL;
 #else
     if (SDL_strcmp(src, dst) == 0) return NULL;
+#endif
+#ifdef SDL_LIBRETRO_VFS_HAVE_STAT
+    // Another spelling of the path, or a link, can name the source too, and
+    // overwriting removes the destination first. Windows refuses to remove it
+    // while the source is open.
+    struct stat srcStat, dstStat;
+    if (stat(src, &srcStat) == 0 && stat(dst, &dstStat) == 0 &&
+        srcStat.st_dev == dstStat.st_dev && srcStat.st_ino == dstStat.st_ino) return NULL;
 #endif
 
     SDL_PathInfo info;
@@ -884,7 +899,7 @@ static int64_t SDL_Libretro_VFS_ReadAt(struct retro_vfs_file_handle* stream, voi
     if (stream->fd < 0 || !SDL_Libretro_VFS_PositionFits(offset, len)) return -1;
     uint64_t total = 0;
     while (total < len) {
-        ssize_t n = pread(stream->fd, (char*)s + total, (size_t)SDL_min(len - total, (uint64_t)0x40000000), (off_t)(offset + (int64_t)total));
+        ssize_t n = SDL_LIBRETRO_VFS_PREAD(stream->fd, (char*)s + total, (size_t)SDL_min(len - total, (uint64_t)0x40000000), offset + (int64_t)total);
         if (n < 0) return total > 0 ? (int64_t)total : -1;
         if (n == 0) break;
         total += (uint64_t)n;
@@ -919,7 +934,7 @@ static int64_t SDL_Libretro_VFS_WriteAt(struct retro_vfs_file_handle* stream, co
     if (!SDL_Libretro_VFS_PositionFits(offset, len)) return -1;
     uint64_t total = 0;
     while (total < len) {
-        ssize_t n = pwrite(stream->fd, (const char*)s + total, (size_t)SDL_min(len - total, (uint64_t)0x40000000), (off_t)(offset + (int64_t)total));
+        ssize_t n = SDL_LIBRETRO_VFS_PWRITE(stream->fd, (const char*)s + total, (size_t)SDL_min(len - total, (uint64_t)0x40000000), offset + (int64_t)total);
         if (n <= 0) break;
         total += (uint64_t)n;
     }

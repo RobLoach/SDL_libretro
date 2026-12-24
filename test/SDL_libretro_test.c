@@ -5732,6 +5732,11 @@ static int SDLCALL test_VFSCopy(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(dir, dst, 0) == NULL, "copy_begin from a directory fails");
     SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, dir, RETRO_VFS_COPY_OVERWRITE) == NULL, "copy_begin onto a directory fails");
     SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, src, RETRO_VFS_COPY_OVERWRITE) == NULL, "copy_begin onto the source fails");
+    char alias[1024];
+    const char* srcName = SDL_strrchr(src, '/');
+    SDL_snprintf(alias, sizeof(alias), "%.*s/.%s", (int)(srcName - src), src, srcName);
+    SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, alias, RETRO_VFS_COPY_OVERWRITE) == NULL, "copy_begin onto another spelling of the source fails");
+    SDLTest_AssertCheck(SDL_GetPathInfo(src, NULL) == true, "The source is still there");
     SDLTest_AssertCheck(SDL_Libretro_VFS_CopyBegin(src, under, 0) == NULL, "copy_begin under a file fails");
     SDLTest_AssertCheck(SDL_GetPathInfo(dst, NULL) == false, "Failed starts leave no destination");
     size_t size = 0;
