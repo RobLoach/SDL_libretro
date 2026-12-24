@@ -612,7 +612,8 @@ bool SDL_Libretro_LoadMemory(SDL_Libretro* lr, unsigned memoryType, const char* 
  * "<content name>.srm.bak" before the first save replaces it: one that
  * couldn't be read, is larger than the core's SRAM, or was there when this
  * was enabled with a game already loaded. If that copy fails, SRAM isn't
- * saved. A backup that's already there is kept rather than replaced.
+ * saved. Backups that are already there are kept, and the next one goes to
+ * ".srm.bak1" through ".srm.bak9"; only that last one is ever replaced.
  *
  * @param lr the libretro context.
  * @param enabled true to load and save SRAM automatically.
@@ -735,18 +736,21 @@ static void SDL_Libretro_AutoLoadSRAM(SDL_Libretro* lr) {
 /**
  * @internal
  * Copy an SRAM file that wasn't loaded in full to "<path>.bak", before it's
- * replaced. An earlier backup is kept, as the older save.
+ * replaced. Earlier backups are different saves, so they're kept and the copy
+ * takes the next free name, up to "<path>.bak9".
  *
  * @returns true when the file is safe to write over.
  */
 static bool SDL_Libretro_BackupSRAMFile(const char* path) {
     char backup[SDL_LIBRETRO_MAX_PATH];
-    SDL_PathInfo info;
     if (!SDL_GetPathInfo(path, NULL)) return true;
-    if ((size_t)SDL_snprintf(backup, sizeof(backup), "%s.bak", path) >= sizeof(backup)) {
+    // Leaves room for the number.
+    if ((size_t)SDL_snprintf(backup, sizeof(backup), "%s.bak", path) >= sizeof(backup) - 1) {
         return SDL_SetError("[SDL_Libretro] Save path is too long: %s", path);
     }
-    if (SDL_GetPathInfo(backup, &info) && info.type == SDL_PATHTYPE_FILE) return true;
+    for (int i = 1; i <= 9 && SDL_GetPathInfo(backup, NULL); i++) {
+        SDL_snprintf(backup, sizeof(backup), "%s.bak%d", path, i);
+    }
     if (!SDL_CopyFile(path, backup)) {
         // A partial copy would be kept as the backup from then on.
         SDL_RemovePath(backup);
@@ -769,11 +773,12 @@ static void SDL_Libretro_AutoSaveSRAM(SDL_Libretro* lr) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Not saving SRAM over a file that wasn't loaded: %s", SDL_GetError());
         return;
     }
+    // The file is backed up now, so a failed save doesn't back it up again.
+    lr->core.sramUnloaded = false;
     if (!SDL_Libretro_SaveSRAM(lr, path)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to save SRAM: %s", SDL_GetError());
         return;
     }
-    lr->core.sramUnloaded = false;
     SDL_Libretro_MarkSRAMSaved(lr);
 }
 
