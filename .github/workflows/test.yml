@@ -3,8 +3,8 @@ name: Test
 on:
   push:
     branches: [master]
+  # Every pull request, including ones stacked on another branch.
   pull_request:
-    branches: [master]
 
 permissions:
   contents: read
@@ -27,6 +27,11 @@ jobs:
           - name: Linux GCC, no menu, no PhysFS
             os: ubuntu-latest
             args: -DSDL_LIBRETRO_MENU=OFF -DSDL_LIBRETRO_PHYSFS=OFF
+          # PhysFS needs the VFS, so it's off too.
+          - name: Linux GCC, no VFS
+            os: ubuntu-latest
+            cflags: -DSDL_LIBRETRO_DISABLE_VFS
+            args: -DSDL_LIBRETRO_PHYSFS=OFF
           - name: Linux GCC, rewind delta
             os: ubuntu-latest
             cflags: -DSDL_LIBRETRO_ENABLE_REWIND_DELTA
