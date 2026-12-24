@@ -756,6 +756,7 @@ typedef struct SDL_LibretroCoreData {
     Uint64 lastTickNS; /**< Wall-clock of the previous RunFrame (SDL_GetTicksNS); 0 until first call, reset with the game. */
     Uint64 sramSavedNS; /**< When SRAM was last loaded, saved, or checked for the auto-save interval (SDL_GetTicksNS). */
     Uint32 sramSavedCRC; /**< CRC-32 of SRAM as of sramSavedNS, so unchanged SRAM isn't rewritten. */
+    bool sramUnloaded; /**< The game's SRAM file, if there is one, wasn't loaded in full, so it's backed up before the first save. */
     unsigned width, height;
     unsigned reportedWidth, reportedHeight; /**< The video size last announced with SDL_EVENT_LIBRETRO_GEOMETRY_CHANGED, so one change isn't reported twice. */
     double fps;
