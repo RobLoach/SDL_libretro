@@ -51,7 +51,7 @@ The target is only available when SDL_libretro is part of your build through Fet
 
 ## Menu
 
-To enable the in-app menu, enable the `SDL_LIBRETRO_MENU` CMake option and link the `SDL_libretro::SDL_libretro_menu` target. It adds the Nuklear include paths and defines `SDL_LIBRETRO_ENABLE_MENU`, so there is nothing to define in the source. Like Zip Loading, the target is only available through FetchContent or `add_subdirectory()`; when not linking it, define `SDL_LIBRETRO_ENABLE_MENU` and provide the Nuklear headers yourself.
+To enable the in-app menu, enable the `SDL_LIBRETRO_MENU` CMake option and link the `SDL_libretro::SDL_libretro_menu` target. It adds the Nuklear include paths and defines `SDL_LIBRETRO_ENABLE_MENU`, so there is nothing to define in the source. Like Archive Loading, the target is only available through FetchContent or `add_subdirectory()`; when not linking it, define `SDL_LIBRETRO_ENABLE_MENU` and provide the Nuklear headers yourself.
 
 ```cmake
 target_link_libraries(myapp PRIVATE SDL_libretro::SDL_libretro_menu)

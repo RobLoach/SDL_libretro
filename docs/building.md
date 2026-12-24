@@ -34,7 +34,7 @@ FetchContent_Declare(SDL_libretro
     GIT_REPOSITORY https://github.com/RobLoach/SDL_libretro.git
     GIT_TAG master # Pin a release tag or commit
     GIT_SUBMODULES_RECURSE TRUE)
-set(SDL_LIBRETRO_PHYSFS ON) # Optional: Zip loading
+set(SDL_LIBRETRO_PHYSFS ON) # Optional: Archive loading
 set(SDL_LIBRETRO_MENU ON)   # Optional: The menu
 FetchContent_MakeAvailable(SDL_libretro)
 
@@ -53,7 +53,7 @@ find_package(SDL_libretro REQUIRED)
 target_link_libraries(myapp PRIVATE SDL_libretro::SDL_libretro)
 ```
 
-The installed package only provides the base library. [Zip loading](configuration.md#zip-loading) and the [menu](configuration.md#menu) depend on PhysFS, SDL_PhysFS, Nuklear and the other vendored headers, which aren't installed, so the `SDL_libretro::SDL_libretro_physfs` and `SDL_libretro::SDL_libretro_menu` targets are only available with FetchContent or `add_subdirectory()`. `SDL_libretro_physfs.h` and `SDL_libretro_menu.h` are still installed; to use them with an installed package, provide those dependencies' include paths and libraries yourself.
+The installed package only provides the base library. [Archive loading](configuration.md#archive-loading) and the [menu](configuration.md#menu) depend on PhysFS, SDL_PhysFS, Nuklear and the other vendored headers, which aren't installed, so the `SDL_libretro::SDL_libretro_physfs` and `SDL_libretro::SDL_libretro_menu` targets are only available with FetchContent or `add_subdirectory()`. `SDL_libretro_physfs.h` and `SDL_libretro_menu.h` are still installed; to use them with an installed package, provide those dependencies' include paths and libraries yourself.
 
 ## Emscripten
 
