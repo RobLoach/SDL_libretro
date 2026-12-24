@@ -38,11 +38,6 @@ static void SDL_Libretro_ResetPortDevices(SDL_Libretro* lr) {
     } while (0)
 
 /**
- * Builds a libretro context.
- *
- * @see SDL_Libretro_LoadCore()
- */
-/**
  * @internal
  * Reserves the fixed SDL_EVENT_LIBRETRO range with SDL_RegisterEvents(), once
  * per process, so events the application registers afterwards can't collide
@@ -227,6 +222,12 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
         return false;
     }
 
+    // Copy the argument first: it may point into the state of the loaded core
+    // (its name or path), which the unload below clears.
+    char* coreCopy = SDL_strdup(core);
+    if (!coreCopy) return false;
+    core = coreCopy;
+
     // Make sure the old core is unloaded.
     SDL_Libretro_UnloadCore(lr);
 
@@ -248,8 +249,11 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     lr->core.symbols.handle = SDL_LoadObject(core);
     if (!lr->core.symbols.handle) {
         SDL_SetError("[SDL_Libretro] Failed to load core '%s': %s", core, SDL_GetError());
+        SDL_free(coreCopy);
         return false;
     }
+    SDL_strlcpy(lr->core.corePath, core, sizeof(lr->core.corePath));
+    SDL_free(coreCopy);
 
     // Verify core API version.
     LOAD_SYM(retro_api_version);
@@ -287,8 +291,6 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     LOAD_SYM(retro_get_memory_data);
     LOAD_SYM(retro_get_memory_size);
 
-    SDL_strlcpy(lr->core.corePath, core, sizeof(lr->core.corePath));
-
     // Default to normal speed for the freshly loaded core (lr->core was zeroed
     // above, so speed does not carry over from a previously loaded core).
     lr->core.speed = 1.0f;
@@ -301,7 +303,7 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
     lr->core.symbols.retro_get_system_info(&sysinfo);
     SDL_strlcpy(lr->core.libraryName, sysinfo.library_name ? sysinfo.library_name : "", sizeof(lr->core.libraryName));
     SDL_strlcpy(lr->core.libraryVersion, sysinfo.library_version ? sysinfo.library_version : "", sizeof(lr->core.libraryVersion));
-    SDL_strlcpy(lr->core.validExtensions, sysinfo.valid_extensions ? sysinfo.valid_extensions : "", sizeof(lr->core.validExtensions));
+    lr->core.validExtensions = SDL_strdup(sysinfo.valid_extensions ? sysinfo.valid_extensions : "");
     lr->core.needFullpath = sysinfo.need_fullpath;
     lr->core.blockExtract = sysinfo.block_extract;
 
@@ -319,6 +321,13 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
 
     // Initialize the core
     lr->core.symbols.retro_init();
+
+    // Out of memory copying the extensions: unload fully, so whatever the core
+    // registered from retro_set_environment() is freed too.
+    if (!lr->core.validExtensions) {
+        SDL_Libretro_UnloadCore(lr);
+        return false;
+    }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core loaded: %s %s", lr->core.libraryName, lr->core.libraryVersion);
 
@@ -359,6 +368,7 @@ void SDL_Libretro_UnloadCore(SDL_Libretro* lr) {
     SDL_Libretro_FreeContentInfoOverrides(lr);
     SDL_Libretro_FreeSubsystems(lr);
     SDL_Libretro_StopRumble(lr);
+    SDL_free(lr->core.validExtensions);
 
     SDL_memset(&lr->core, 0, sizeof(lr->core));
     SDL_Libretro_ResetPortDevices(lr);

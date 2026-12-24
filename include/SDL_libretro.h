@@ -764,7 +764,8 @@ typedef struct SDL_LibretroCoreData {
     char corePath[SDL_LIBRETRO_MAX_PATH];
     char libraryName[128];
     char libraryVersion[128];
-    char validExtensions[128];
+    char* validExtensions; /**< The core's "|"-separated extension list; allocated, never NULL while a core is loaded. */
+    bool autoSelected; /**< The core was picked for content by SDL_Libretro_LoadCoreForGame(), not loaded by the application. */
     bool needFullpath;
     bool blockExtract; /**< True if the core wants to restrict extracting any archives prior to loading the real content. */
     bool usedVFS; /**< The core requested RETRO_ENVIRONMENT_GET_VFS_INTERFACE. */
