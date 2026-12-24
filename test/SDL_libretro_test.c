@@ -6093,6 +6093,14 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(menu->optionsStale == false, "The menu's own writes don't re-stale the pages");
         SDL_FlushEvent(SDL_EVENT_LIBRETRO_OPTIONS_CHANGED);
 
+        // Hello is the first entry, below the hidden progress bar, and shows a message.
+        nk_console* helloButton = menu->console->children[1];
+        SDLTest_AssertCheck(SDL_strcmp(helloButton->label, "Hello") == 0, "Hello is the first menu entry");
+        nk_console_trigger_event(helloButton, NK_CONSOLE_EVENT_CLICKED);
+        nk_console_message* messages = ((nk_console_top_data*)menu->console->data)->messages;
+        SDLTest_AssertCheck(cvector_size(messages) > 0 && SDL_strcmp(messages[cvector_size(messages) - 1].text, "Hello World!") == 0,
+            "Clicking Hello shows Hello World!");
+
         // Application-added entries fire their callbacks and keep Quit last.
         int customClicks = 0;
         bool checkValue = true;
