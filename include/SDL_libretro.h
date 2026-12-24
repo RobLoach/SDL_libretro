@@ -39,6 +39,10 @@
 #include <SDL3/SDL.h>
 #include "libretro.h"
 
+#if !SDL_VERSION_ATLEAST(3, 4, 0)
+#error "SDL_libretro requires SDL 3.4.0 or newer"
+#endif
+
 /**
  * \defgroup SDL_Libretro SDL_Libretro
  * @{
@@ -576,9 +580,14 @@ void* SDL_Libretro_GetMenuUserData(const SDL_LibretroMenu* menu);
 }
 #endif
 
+#endif /* SDL_LIBRETRO_H */
+
 /* ===================================================================== */
 /*  Implementation                                                       */
 /* ===================================================================== */
+/* Outside the SDL_LIBRETRO_H include guard, so that defining
+ * SDL_LIBRETRO_IMPLEMENTATION still compiles the implementation when this
+ * header was already included earlier in the translation unit. */
 #ifdef SDL_LIBRETRO_IMPLEMENTATION
 #ifndef SDL_LIBRETRO_IMPLEMENTATION_ONCE
 /**
@@ -1136,5 +1145,3 @@ static void SDL_Libretro_PhysFS_ClearMount(SDL_Libretro* lr);
 
 #endif /* SDL_LIBRETRO_IMPLEMENTATION_ONCE */
 #endif /* SDL_LIBRETRO_IMPLEMENTATION */
-
-#endif /* SDL_LIBRETRO_H */

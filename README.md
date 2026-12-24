@@ -66,7 +66,7 @@ SDL_Libretro_Destroy(lr);
 
 ### Documentation
 
-- [Building](docs/building.md): Build options, test cores and Emscripten
+- [Building](docs/building.md): Build options, using it from your CMake project, test cores and Emscripten
 - [Configuration](docs/configuration.md): Compile-time macros, archive loading and the menu
 - [Events](docs/events.md): Events SDL_libretro reports, and implementing environment commands
 - [Example App](docs/example.md): Where the example app finds cores, saves and its config
@@ -82,7 +82,9 @@ cmake ..
 cmake --build .
 ```
 
-See [Building](docs/building.md) for more, including Emscripten.
+Requires [SDL](https://github.com/libsdl-org/SDL) 3.4 or newer and [CMake](https://cmake.org/) 3.21 or newer.
+
+See [Building](docs/building.md) for more, including using SDL_libretro from your own CMake project, and Emscripten.
 
 ## Limitations
 
@@ -92,7 +94,7 @@ See [Building](docs/building.md) for more, including Emscripten.
 
 ## Dependencies
 
-- [SDL3](https://github.com/libsdl-org/SDL) (fetched automatically if not installed)
+- [SDL3](https://github.com/libsdl-org/SDL) 3.4 or newer (fetched automatically if not installed, or too old)
 - [libretro.h](https://github.com/libretro/libretro-common) (git submodule)
 - [SDL_ini.h](https://github.com/RobLoach/SDL_ini) (git submodule)
 - [PhysicsFS](https://github.com/icculus/physfs) and [SDL_PhysFS](https://github.com/RobLoach/SDL_PhysFS) (optional)

@@ -9,8 +9,10 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+/* The menu and PhysFS are enabled by linking the SDL_libretro_menu and
+ * SDL_libretro_physfs CMake targets, which define SDL_LIBRETRO_ENABLE_MENU and
+ * SDL_LIBRETRO_ENABLE_PHYSFS. */
 #define SDL_LIBRETRO_IMPLEMENTATION
-#define SDL_LIBRETRO_ENABLE_PHYSFS
 #define SDL_LIBRETRO_ENABLE_MENU_THEMES
 #include "SDL_libretro.h"
 #include "resources/SDL_libretro_icon.h"
