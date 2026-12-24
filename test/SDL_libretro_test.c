@@ -1689,6 +1689,17 @@ static int SDLCALL test_RewindConfig(void *arg) {
     SDLTest_AssertCheck(lr->rewindCaptureInterval == 4, "App-set rewind interval kept");
     SDL_Libretro_Destroy(lr);
 
+    // An app default set before the config loads gives way to the saved choice.
+    text = "rewindenabled=false\nrewindframes=450\nrewindinterval=5\n";
+    SDLTest_AssertCheck(SDL_SaveFile(cfg, text, SDL_strlen(text)), "Write the config file");
+    lr = SDL_Libretro_Create();
+    SDL_Libretro_SetRewindEnabled(lr, true, 0, 0);
+    SDL_Libretro_InitConfigFile(lr, cfg);
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindEnabled(lr) == false, "Saved rewind off beats the app default");
+    SDLTest_AssertCheck(lr->rewindCapacity == 450, "Saved rewind frames beat the app default");
+    SDLTest_AssertCheck(lr->rewindCaptureInterval == 5, "Saved rewind interval beats the app default");
+    SDL_Libretro_Destroy(lr);
+
     SDL_RemovePath(cfg);
     return TEST_COMPLETED;
 }

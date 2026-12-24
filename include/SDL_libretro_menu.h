@@ -1248,7 +1248,8 @@ static void SDL_Libretro_MenuBuildWidgets(SDL_LibretroMenu* menu) {
  * game and before presenting.
  *
  * @param lr the libretro context. SDL_Libretro_SetRenderer() must have been
- *           called on it first, and it must outlive the menu.
+ *           called on it first, and it must outlive the menu. The menu's saved
+ *           settings are read here, so call SDL_Libretro_InitConfig() first.
  * @returns the new menu, or NULL on failure; call SDL_GetError() for more
  *          information. Free it with SDL_Libretro_DestroyMenu().
  *
@@ -1331,6 +1332,9 @@ void SDL_Libretro_DestroyMenu(SDL_LibretroMenu* menu) {
     // Queued menu events carry this menu in data2; drop them before it goes away.
     SDL_FlushEvent(SDL_EVENT_LIBRETRO_MENU_OPENED);
     SDL_FlushEvent(SDL_EVENT_LIBRETRO_MENU_CLOSED);
+#ifdef __EMSCRIPTEN__
+    SDL_Libretro_MenuWebCancelPick(menu); // A browser file picker may still be open.
+#endif
     if (menu->settingsDirty) {
         SDL_Libretro_MenuSaveState(menu);
     }
