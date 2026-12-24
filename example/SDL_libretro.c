@@ -315,6 +315,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             return SDL_APP_SUCCESS;
         }
         SDL_Libretro_UnloadGame(lr);
+        // Without a game to unload the request stays, and would end the next
+        // game as soon as it loads.
+        if (SDL_Libretro_ShouldQuit(lr)) {
+            SDL_Libretro_UnloadCore(lr);
+        }
     }
 
     // Update the context, pausing the game while the menu is open.
