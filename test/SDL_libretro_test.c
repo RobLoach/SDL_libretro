@@ -268,6 +268,14 @@ static void test_WriteCoreInfo(const char* dir, const char* base, const char* co
     SDL_SaveFile(path, text, SDL_strlen(text));
 }
 
+/* Writes a stand-in core library beside a .info file, so the core counts as
+   installed. It can't be loaded. */
+static void test_WriteCoreStub(const char* dir, const char* base) {
+    char path[SDL_LIBRETRO_MAX_PATH];
+    SDL_snprintf(path, sizeof(path), "%s/%s%s", dir, base, SDL_LIBRETRO_CORE_EXTENSION);
+    SDL_SaveFile(path, "stub", 4);
+}
+
 /* Counts how often a token appears in a semicolon-separated filter. */
 static int test_CountFilterToken(const char* filter, const char* token) {
     int count = 0;
@@ -5957,6 +5965,17 @@ static bool test_MenuStyleHasColors(SDL_LibretroMenu* menu, SDL_LibretroMenuStyl
         SDL_memcmp(&menu->ctx->style.checkbox.cursor_normal.data.color, &toggleCursor, sizeof(toggleCursor)) == 0;
 }
 
+/* Whether a page has a label with the given text, or one starting with it. */
+static bool test_MenuHasLabel(nk_console* page, const char* text, bool exact) {
+    for (size_t i = 0; i < cvector_size(page->children); i++) {
+        const char* label = page->children[i]->label;
+        if (label != NULL && (exact ? SDL_strcmp(label, text) : SDL_strncmp(label, text, SDL_strlen(text))) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Checks a submenu page ends with a Back button that returns to the parent.
  * The page has no header widget; the window title shows its name.
@@ -6364,6 +6383,22 @@ static int SDLCALL test_Menu(void *arg) {
             "An empty pad capture keeps the mapping");
         SDLTest_AssertCheck(menu->padPorts[0].binds[RETRO_DEVICE_ID_JOYPAD_B].captured == NK_GAMEPAD_BUTTON_Y,
             "An empty pad capture reverts to the current binding");
+
+        // A capture prompt that times out clears the widget without a CHANGED
+        // event; the open menu's next update shows the binding again.
+        SDL_Libretro_SetMenuOpen(menu, true);
+        SDL_Libretro_UpdateMenu(menu);
+        menu->keyBinds[RETRO_DEVICE_ID_JOYPAD_B].rune = NK_CONSOLE_KEY_NONE;
+        menu->padPorts[0].binds[RETRO_DEVICE_ID_JOYPAD_B].captured = NK_GAMEPAD_BUTTON_INVALID;
+        menu->settingsDirty = false;
+        SDL_Libretro_UpdateMenu(menu);
+        SDLTest_AssertCheck(menu->keyBinds[RETRO_DEVICE_ID_JOYPAD_B].rune == SDL_Libretro_MenuRuneFromScancode(lr->keyboardPlayer1[RETRO_DEVICE_ID_JOYPAD_B]),
+            "A timed-out key capture shows the current binding again");
+        SDLTest_AssertCheck(menu->padPorts[0].binds[RETRO_DEVICE_ID_JOYPAD_B].captured == NK_GAMEPAD_BUTTON_Y,
+            "A timed-out pad capture shows the current binding again");
+        SDLTest_AssertCheck(lr->gamepadButtons[0][RETRO_DEVICE_ID_JOYPAD_B] == SDL_GAMEPAD_BUTTON_NORTH && menu->settingsDirty == false,
+            "A timed-out capture changes no binding");
+        SDL_Libretro_SetMenuOpen(menu, false);
         SDL_Libretro_SetGamepadMapping(lr, 0, RETRO_DEVICE_ID_JOYPAD_B, SDL_GAMEPAD_BUTTON_SOUTH);
 
         // The Analog to Digital combobox applies to its own port.
@@ -6703,18 +6738,9 @@ static int SDLCALL test_Menu(void *arg) {
 
         // About page with a loaded core: core and content lines appear.
         SDL_Libretro_MenuBuildAbout(menu);
-        bool aboutHasCore = false;
-        bool aboutHasContent = false;
-        bool aboutHasSize = false;
-        for (size_t offset = 0; offset < menu->aboutTextLength; offset += SDL_strlen(menu->aboutText + offset) + 1) {
-            const char* line = menu->aboutText + offset;
-            aboutHasCore |= SDL_strncmp(line, "Core: ", 6) == 0;
-            aboutHasContent |= SDL_strncmp(line, "Content: ", 9) == 0;
-            aboutHasSize |= SDL_strncmp(line, "Size: ", 6) == 0;
-        }
-        SDLTest_AssertCheck(aboutHasCore, "About shows the loaded core");
-        SDLTest_AssertCheck(aboutHasContent, "About shows the loaded content");
-        SDLTest_AssertCheck(aboutHasSize, "About shows the video size");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Core: ", false), "About shows the loaded core");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Content: ", false), "About shows the loaded content");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Size: ", false), "About shows the video size");
         SDLTest_AssertCheck(test_MenuIsSubmenuPage(menu->aboutButton), "The About page ends with a Back button");
 
         // Backing out of About from its bottom returns to a top level that
@@ -6760,19 +6786,43 @@ static int SDLCALL test_Menu(void *arg) {
         test_WriteCoreInfo(aboutCoreDir, "missing", "Missing Core", "zzz", NULL);
         SDL_Libretro_SetCoreDirectory(lr, aboutCoreDir);
         SDL_Libretro_MenuBuildAbout(menu);
-        bool aboutHasCount = false;
-        bool aboutHasCoreName = false;
-        bool aboutHasMissing = false;
-        for (size_t offset = 0; offset < menu->aboutTextLength; offset += SDL_strlen(menu->aboutText + offset) + 1) {
-            const char* line = menu->aboutText + offset;
-            aboutHasCount |= SDL_strcmp(line, "Available Cores: 1") == 0;
-            aboutHasCoreName |= SDL_strcmp(line, "  Text Core") == 0;
-            aboutHasMissing |= SDL_strstr(line, "Missing Core") != NULL;
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Available Cores: 1", true), "About counts the available cores");
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "  Text Core", true), "About lists an available core by name");
+        SDLTest_AssertCheck(!test_MenuHasLabel(menu->aboutButton, "  Missing Core", true), "About skips a core whose library is missing");
+
+        // A long core list isn't cut short.
+        for (int i = 0; i < 150; i++) {
+            char base[32];
+            char name[64];
+            SDL_snprintf(base, sizeof(base), "long%03d", i);
+            SDL_snprintf(name, sizeof(name), "Long Core Name To Fill The Page %03d", i);
+            test_WriteCoreInfo(aboutCoreDir, base, name, "txt", NULL);
+            test_WriteCoreStub(aboutCoreDir, base);
         }
-        SDLTest_AssertCheck(aboutHasCount, "About counts the available cores");
-        SDLTest_AssertCheck(aboutHasCoreName, "About lists an available core by name");
-        SDLTest_AssertCheck(!aboutHasMissing, "About skips a core whose library is missing");
+        SDL_Libretro_SetCoreDirectory(lr, aboutCoreDir);
+        SDL_Libretro_MenuBuildAbout(menu);
+        SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Available Cores: 151", true) &&
+            test_MenuHasLabel(menu->aboutButton, "  Text Core", true),
+            "About lists every core of a long list");
+        SDL_Libretro_UpdateMenu(menu);
+        SDL_Libretro_RenderMenu(menu);
         test_RemoveCoreDir(aboutCoreDir);
+
+        // A '|' in a combobox entry would split it in two, so it's replaced.
+        SDL_LibretroOption pipeOption;
+        SDL_zero(pipeOption);
+        SDL_LibretroOptionValue pipeValues[3];
+        SDL_zeroa(pipeValues);
+        pipeValues[0].value = "a";
+        pipeValues[0].label = "Fast | Inaccurate";
+        pipeValues[1].value = "b|c";
+        pipeValues[2].value = "d";
+        pipeOption.values = pipeValues;
+        pipeOption.valuesCount = 3;
+        char* pipeList = SDL_Libretro_MenuJoinPipeList(3, &SDL_Libretro_MenuOptionValueText, &pipeOption);
+        SDLTest_AssertCheck(pipeList != NULL && SDL_strcmp(pipeList, "Fast / Inaccurate|b/c|d") == 0,
+            "A '|' inside a combobox entry is replaced, got '%s'", pipeList != NULL ? pipeList : "(null)");
+        SDL_free(pipeList);
 
 #ifndef __EMSCRIPTEN__
         // The Load Game filter holds every core's extensions, however many
@@ -6790,8 +6840,11 @@ static int SDLCALL test_Menu(void *arg) {
             SDL_snprintf(name, sizeof(name), "Core %02d", i);
             SDL_snprintf(extensions, sizeof(extensions), "a%02d|b%02d|c%02d|%s", i, i, i, (i % 2) ? "DUP" : "dup");
             test_WriteCoreInfo(filterCoreDir, base, name, extensions, NULL);
+            test_WriteCoreStub(filterCoreDir, base);
         }
         test_WriteCoreInfo(filterCoreDir, "zzz", "Zzz Last Core", "lastext", NULL);
+        test_WriteCoreStub(filterCoreDir, "zzz");
+        test_WriteCoreInfo(filterCoreDir, "ghost", "Ghost Core", "ghostext", NULL);
         SDL_Libretro_SetCoreDirectory(lr, filterCoreDir);
         SDL_Libretro_MenuUpdateLoadGameFilter(menu);
         const char* loadFilter = nk_console_file_get_filter(menu->loadGameButton);
@@ -6802,6 +6855,8 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(test_CountFilterToken(loadFilter, ".a39") == 1, "The Load Game filter keeps every core's extensions");
         SDLTest_AssertCheck(test_CountFilterToken(loadFilter, ".dup") == 1 && test_CountFilterToken(loadFilter, ".DUP") == 1,
             "An extension shared by several cores is listed once");
+        SDLTest_AssertCheck(test_CountFilterToken(loadFilter, ".ghostext") == 0,
+            "The Load Game filter skips a core whose library is missing");
 #if defined(SDL_LIBRETRO_ENABLE_PHYSFS) && !defined(SDL_LIBRETRO_DISABLE_PHYSFS)
         SDLTest_AssertCheck(test_CountFilterToken(loadFilter, ".zip") == 1 && test_CountFilterToken(loadFilter, ".ZIP") == 1,
             "The Load Game filter keeps .zip with many cores");
@@ -6829,6 +6884,42 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_Libretro_RenderMenu(menu);
         SDLTest_AssertCheck(menu->optionsButton->activeWidget == menu->optionsButton->children[0],
             "Opening a page focuses its first widget");
+
+        // A rebuild while the menu is open keeps the user on the option
+        // they're on, rather than sending them back up to Core Options.
+        int placeA = -1;
+        int placeB = -1;
+        for (unsigned i = 0; i < lr->core.optionCount; i++) {
+            lr->core.options[i].visible = true;
+            if (SDL_strcmp(lr->core.options[i].key, "test_option_a") == 0) placeA = (int)i;
+            if (SDL_strcmp(lr->core.options[i].key, "test_option_b") == 0) placeB = (int)i;
+        }
+        SDLTest_AssertCheck(placeA >= 0 && placeB >= 0, "The test core registers both options");
+        if (placeA >= 0 && placeB >= 0) {
+            SDL_Libretro_MenuBuildOptions(menu);
+            nk_console* oldPage = menu->optionStates[placeB].widget->parent;
+            SDLTest_AssertCheck(oldPage != menu->optionsButton && oldPage->parent == menu->optionsButton,
+                "The categorized options sit on a category page");
+            nk_console_set_active_parent(oldPage);
+            nk_console_set_active_widget(menu->optionStates[placeB].widget);
+            lr->core.options[placeA].visible = false;
+            menu->optionsStale = true;
+            SDL_Libretro_UpdateMenu(menu);
+            SDL_Libretro_RenderMenu(menu);
+            nk_console* newPage = nk_console_active_parent(menu->console);
+            SDLTest_AssertCheck(newPage != menu->optionsButton && newPage == menu->optionStates[placeB].widget->parent,
+                "A rebuild stays on the open category page");
+            SDLTest_AssertCheck(newPage->activeWidget == menu->optionStates[placeB].widget,
+                "A rebuild keeps the focused option focused");
+
+            // A fresh open starts at the Core Options page.
+            SDL_Libretro_SetMenuOpen(menu, false);
+            SDL_Libretro_UpdateMenu(menu);
+            SDL_Libretro_SetMenuOpen(menu, true);
+            SDL_Libretro_UpdateMenu(menu);
+            SDLTest_AssertCheck(nk_console_active_parent(menu->console) == menu->optionsButton,
+                "Reopening the menu doesn't go back into the category");
+        }
 
         // A core with no options to show hides the page, and doesn't leave
         // the user stuck inside it.
@@ -7043,6 +7134,54 @@ static int SDLCALL test_MenuCorePicker(void *arg) {
         SDLTest_AssertCheck(unsupportedMessage != NULL && SDL_strstr(unsupportedMessage, "menu_unsupported.pdf") != NULL,
             "Unsupported content reports which file no core can load");
         SDL_RemovePath(unsupportedPath);
+
+        // The loaded core stays when it's the one that fits the content.
+        SDL_FlushEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED);
+        SDL_Libretro_MenuLoadGame(menu, TEST_CONTENT_PATH);
+        SDLTest_AssertCheck(!SDL_HasEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED), "Loading content for the loaded core doesn't unload it");
+        SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "The loaded core loads the content again");
+
+        // Content that isn't there leaves the running game alone.
+        SDL_Libretro_SetMessage(lr, NULL, 0.0);
+        SDL_Libretro_MenuLoadGame(menu, "/tmp/sdl_libretro_menu_missing/game.txt");
+        SDLTest_AssertCheck(!SDL_HasEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED) && SDL_Libretro_IsGameReady(lr) == true,
+            "Missing content keeps the game running");
+        const char* missingMessage = SDL_Libretro_GetMessage(lr);
+        SDLTest_AssertCheck(missingMessage != NULL && SDL_strstr(missingMessage, "game.txt") != NULL,
+            "Missing content reports which file wasn't found");
+
+        // A .info file without its core library isn't a candidate: the
+        // content still has a single match, and no picker opens.
+        char infoPathGhost[4096];
+        const char* infoGhost = "corename = \"Ghost Core\"\nsupported_extensions = \"txt\"\n";
+        SDL_snprintf(infoPathGhost, sizeof(infoPathGhost), "%s/test_core_ghost.info", coreDir);
+        SDL_SaveFile(infoPathGhost, infoGhost, SDL_strlen(infoGhost));
+        SDL_Libretro_SetCoreDirectory(lr, coreDir);
+        SDLTest_AssertCheck(lr->coreLibraryCount == 2, "Core scan lists the core that isn't installed, got %u", lr->coreLibraryCount);
+        SDLTest_AssertCheck(SDL_Libretro_MenuCollectCoreCandidates(menu, TEST_CONTENT_PATH) == 1 &&
+            SDL_strcmp(menu->coreChoices[0]->corename, "Test Core") == 0, "A core that isn't installed is no candidate");
+        SDL_Libretro_MenuLoadGame(menu, TEST_CONTENT_PATH);
+        SDLTest_AssertCheck(menu->corePickerPending == false && SDL_Libretro_IsGameReady(lr) == true &&
+            !SDL_HasEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED),
+            "A core that isn't installed doesn't open the picker");
+
+        // Choosing a core whose library has gone keeps the running game.
+        const SDL_Libretro_CoreInfo* ghost = NULL;
+        for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
+            if (SDL_strcmp(lr->coreLibrary[i].corename, "Ghost Core") == 0) {
+                ghost = &lr->coreLibrary[i];
+            }
+        }
+        SDLTest_AssertCheck(ghost != NULL, "The core that isn't installed is in the library");
+        if (ghost != NULL) {
+            SDL_strlcpy(menu->pendingGamePath, TEST_CONTENT_PATH, sizeof(menu->pendingGamePath));
+            SDL_Libretro_MenuCoreChoiceClicked(menu, (void*)ghost);
+            SDLTest_AssertCheck(!SDL_HasEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED) && SDL_Libretro_IsGameReady(lr) == true,
+                "Choosing a core that isn't installed keeps the game running");
+            menu->pendingGamePath[0] = '\0';
+        }
+        SDL_RemovePath(infoPathGhost);
+        SDL_Libretro_SetCoreDirectory(lr, coreDir);
 
         SDL_Libretro_DestroyMenu(menu);
     }

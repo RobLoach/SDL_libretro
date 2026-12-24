@@ -123,6 +123,8 @@ static void SDL_Libretro_MenuFreeOptionStates(SDL_LibretroMenu* menu) {
 /**
  * @internal
  * Join count items into a freshly allocated "a|b|c" string for a combobox.
+ * A '|' inside an item would split it in two and shift every later index, so
+ * it's shown as a '/'.
  *
  * @param count the number of items.
  * @param item Returns the text for an index; must never return NULL.
@@ -143,7 +145,13 @@ static char* SDL_Libretro_MenuJoinPipeList(unsigned count, const char* (*item)(v
         if (i > 0) {
             list[offset++] = '|';
         }
+        size_t start = offset;
         offset += SDL_strlcpy(list + offset, item(userdata, i), length + 1 - offset);
+        for (char* c = list + start; *c != '\0'; c++) {
+            if (*c == '|') {
+                *c = '/';
+            }
+        }
     }
     return list;
 }
@@ -204,6 +212,7 @@ static void SDL_Libretro_MenuBuildOptionWidget(SDL_LibretroMenu* menu, nk_consol
     if (option->info != NULL && option->info[0] != '\0') {
         nk_console_set_tooltip(widget, option->info);
     }
+    state->widget = widget;
 }
 
 /**
@@ -220,6 +229,22 @@ static int SDL_Libretro_MenuOptionCategory(SDL_Libretro* lr, const SDL_LibretroO
         const SDL_LibretroCategory* category = SDL_Libretro_GetCategoryByIndex(lr, c);
         if (category != NULL && category->key != NULL && SDL_strcmp(option->category, category->key) == 0) {
             return (int)c;
+        }
+    }
+    return -1;
+}
+
+/**
+ * @internal
+ * The index of the option the user is on in Core Options, or -1 when not on
+ * one. An open combobox is its own page.
+ */
+static int SDL_Libretro_MenuFocusedOption(SDL_LibretroMenu* menu) {
+    nk_console* page = nk_console_active_parent(menu->console);
+    for (unsigned i = 0; i < menu->optionStateCount; i++) {
+        nk_console* widget = menu->optionStates[i].widget;
+        if (widget != NULL && (widget == page || (widget->parent == page && widget == page->activeWidget))) {
+            return (int)i;
         }
     }
     return -1;
