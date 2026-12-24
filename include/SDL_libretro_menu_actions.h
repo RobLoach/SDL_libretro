@@ -1,15 +1,23 @@
 /**
  * SDL_libretro - menu actions
  *
- * The main page's actions: Resume, Load Game, the save states, Screenshot and
- * Reset. Included
- * by SDL_libretro_menu.h.
+ * The main page's actions: Hello World, Resume, Load Game, the save states,
+ * Screenshot and Reset. Included by SDL_libretro_menu.h.
  *
  * @file SDL_libretro_menu_actions.h
  */
 
 #if defined(SDL_LIBRETRO_MENU_IMPL_ONCE) && !defined(SDL_LIBRETRO_MENU_ACTIONS_IMPL_ONCE)
 #define SDL_LIBRETRO_MENU_ACTIONS_IMPL_ONCE
+
+/**
+ * @internal
+ * Greets the user.
+ */
+static void SDL_Libretro_MenuHelloWorldClicked(SDL_LibretroMenu* menu, void* userdata) {
+    (void)userdata;
+    nk_console_show_message(menu->console, "Hello, World!");
+}
 
 /**
  * @internal

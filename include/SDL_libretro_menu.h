@@ -402,8 +402,8 @@ struct SDL_LibretroMenu {
     size_t aboutTextLength;
 };
 
-// The main page's actions: Resume, Load Game, the save states, Screenshot
-// and Reset.
+// The main page's actions: Hello World, Resume, Load Game, the save states,
+// Screenshot and Reset.
 #include "SDL_libretro_menu_actions.h"
 
 /**
@@ -1194,6 +1194,9 @@ static void SDL_Libretro_MenuBuildWidgets(SDL_LibretroMenu* menu) {
     // Progress reported by the core through a progress-type OSD message.
     menu->osdProgressWidget = nk_console_progress(menu->console, "Progress", &menu->osdProgressValue, 100);
     menu->osdProgressWidget->visible = nk_false;
+
+    // Hello World
+    SDL_Libretro_MenuAddButton(menu, menu->console, "Hello World", NK_SYMBOL_NONE, &SDL_Libretro_MenuHelloWorldClicked, NULL);
 
     // Resume
     menu->resumeButton = SDL_Libretro_MenuAddButton(menu, menu->console, "Resume", NK_SYMBOL_TRIANGLE_RIGHT, &SDL_Libretro_MenuResumeClicked, NULL);

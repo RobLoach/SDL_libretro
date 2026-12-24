@@ -5958,6 +5958,20 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_Libretro_RenderMenu(menu);
         SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "Menu auto-opens without a game");
 
+        // Hello World is the first entry, below only the hidden progress bar.
+        {
+            nk_console* hello = menu->console->children[1];
+            SDLTest_AssertCheck(menu->console->children[0] == menu->osdProgressWidget &&
+                SDL_strcmp(hello->label, "Hello World") == 0, "Hello World is the first menu button");
+            nk_console_trigger_event(hello, NK_CONSOLE_EVENT_CLICKED);
+            nk_console_top_data* topData = (nk_console_top_data*)menu->console->data;
+            bool helloShown = false;
+            for (size_t i = 0; i < cvector_size(topData->messages); i++) {
+                helloShown |= SDL_strcmp(topData->messages[i].text, "Hello, World!") == 0;
+            }
+            SDLTest_AssertCheck(helloShown, "Hello World shows its message");
+        }
+
         float defaultScale = menu->renderScale;
         menu->uiScaleIndex = 4;
         SDL_Libretro_UpdateMenu(menu);
