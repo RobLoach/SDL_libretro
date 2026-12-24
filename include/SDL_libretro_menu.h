@@ -324,7 +324,7 @@ struct SDL_LibretroMenu {
     int uiScaleIndex; /**< 0 = Auto (resolution-based), 1..4 = fixed multiplier; defaults to 2. */
     SDL_LibretroMenuStyle style; /**< The active menu style. */
     int filterIndex; /**< 0 = Nearest, 1 = Linear. */
-    nk_bool fullscreenChecked;
+    nk_bool fullscreenChecked; /**< The fullscreen state asked for, which is what gets saved; the window can take a while to follow. */
     nk_bool vsyncChecked;
     nk_bool muteChecked;
     nk_bool rewindChecked;
@@ -354,6 +354,7 @@ struct SDL_LibretroMenu {
     bool settingsDirty; /**< A setting changed in the menu and awaits SDL_Libretro_MenuSaveState(). */
     bool configUnsaved; /**< Settings changed since the config file was last written; saved when the menu closes. */
     unsigned builtOptionCount; /**< Option count when the submenu was last built. */
+    unsigned seenOptionsRevision; /**< SDL_Libretro::optionsRevision the Core Options page last accounted for, so the menu's own writes aren't mistaken for outside changes. */
     unsigned builtCoreGeneration; /**< SDL_Libretro::coreGeneration when the core submenus were last built; the widgets borrow core-owned strings that an unload frees. */
 
     // Controllers
@@ -592,6 +593,9 @@ static void SDL_Libretro_MenuVolumeChanged(nk_console* widget, void* user_data) 
     (void)widget;
     SDL_LibretroMenu* menu = (SDL_LibretroMenu*)user_data;
     SDL_Libretro_SetVolume(menu->lr, (float)menu->volumePercent / 100.0f);
+    // Picking a volume ends mute, so the checkbox never disagrees with what
+    // is heard and a later unmute can't jump back to the pre-mute level.
+    menu->muteChecked = nk_false;
     menu->settingsDirty = true;
 }
 
@@ -701,7 +705,8 @@ static void SDL_Libretro_MenuMuteChanged(SDL_LibretroMenu* menu, void* userdata)
         SDL_Libretro_SetVolume(lr, 0.0f);
     }
     else {
-        SDL_Libretro_SetVolume(lr, menu->preMuteVolume > 0.0f ? menu->preMuteVolume : 1.0f);
+        // Exactly the stored level, even when that is silence.
+        SDL_Libretro_SetVolume(lr, menu->preMuteVolume);
         menu->volumePercent = (int)(SDL_Libretro_GetVolume(lr) * 100.0f + 0.5f);
     }
     menu->settingsDirty = true;
@@ -781,6 +786,7 @@ static void SDL_Libretro_MenuLoadState(SDL_LibretroMenu* menu) {
     // Default the UI scale to 2x; a saved choice (including an explicit Auto)
     // overrides it below.
     menu->uiScaleIndex = 2;
+    menu->fullscreenChecked = (nk_bool)((SDL_GetWindowFlags(lr->window) & SDL_WINDOW_FULLSCREEN) != 0);
     SDL_Libretro_MenuLoadHotkeys(menu);
     if (lr->ini != NULL) {
         Sint64 savedStyle = INI_GetInt(lr->ini, NULL, "menutheme", (Sint64)style);
@@ -795,7 +801,8 @@ static void SDL_Libretro_MenuLoadState(SDL_LibretroMenu* menu) {
             }
         }
         if (INI_HasValue(lr->ini, NULL, "menufullscreen")) {
-            SDL_SetWindowFullscreen(lr->window, INI_GetBoolean(lr->ini, NULL, "menufullscreen", false));
+            menu->fullscreenChecked = (nk_bool)INI_GetBoolean(lr->ini, NULL, "menufullscreen", false);
+            SDL_SetWindowFullscreen(lr->window, menu->fullscreenChecked == nk_true);
         }
         if (INI_HasValue(lr->ini, NULL, "menuvsync")) {
             SDL_SetRenderVSync(lr->renderer, INI_GetBoolean(lr->ini, NULL, "menuvsync", false) ? 1 : 0);
@@ -806,7 +813,10 @@ static void SDL_Libretro_MenuLoadState(SDL_LibretroMenu* menu) {
             SDL_Libretro_SetVolume(lr, 0.0f);
         }
     }
+    // Applying the loaded style is not a change to save.
+    bool dirty = menu->settingsDirty;
     SDL_Libretro_SetMenuStyle(menu, style);
+    menu->settingsDirty = dirty;
 }
 
 /**
@@ -961,22 +971,56 @@ static void SDL_Libretro_MenuSyncSettingsBuffers(SDL_LibretroMenu* menu) {
 
 /**
  * @internal
+ * Whether a Settings buffer differs from the context value it edits; an
+ * unset value (NULL) reads as empty.
+ */
+static bool SDL_Libretro_MenuSettingDiffers(const char* buffer, const char* current) {
+    return SDL_strcmp(buffer, current != NULL ? current : "") != 0;
+}
+
+/**
+ * @internal
  * Consolidated callback for all Settings textedits (directories + username).
  *
- * Applies every settings buffer at once, so a single handler serves all the
- * textedits without per-field state.
+ * A single handler serves all the textedits without per-field state: each
+ * buffer is compared against the context and only the one that changed is
+ * applied. In particular the core directory, whose every set frees and
+ * rescans the core library, is left alone unless its own path changed.
  */
 static void SDL_Libretro_MenuSettingChanged(nk_console* widget, void* user_data) {
     (void)widget;
     SDL_LibretroMenu* menu = (SDL_LibretroMenu*)user_data;
-    SDL_Libretro_SetCoreDirectory(menu->lr, menu->coreDirBuffer);
-    SDL_Libretro_MenuUpdateLoadGameFilter(menu);
-    SDL_Libretro_SetSaveDirectory(menu->lr, menu->saveDirBuffer);
-    SDL_Libretro_SetSystemDirectory(menu->lr, menu->systemDirBuffer);
-    SDL_strlcpy(menu->lr->fileBrowserStartDirectory, menu->browseDirBuffer, sizeof(menu->lr->fileBrowserStartDirectory));
-    SDL_Libretro_MenuSetBrowseDirectory(menu);
-    SDL_Libretro_SetUsername(menu->lr, menu->usernameBuffer);
-    menu->settingsDirty = true;
+    SDL_Libretro* lr = menu->lr;
+    if (SDL_Libretro_MenuSettingDiffers(menu->coreDirBuffer, SDL_Libretro_GetCoreDirectory(lr))) {
+        // The rescan frees the core library the candidates and the picker's
+        // buttons point into.
+        menu->coreChoicesCount = 0;
+        if (menu->corePickerButton != NULL) {
+            nk_console_free_children(menu->corePickerButton);
+        }
+        if (!SDL_Libretro_SetCoreDirectory(lr, menu->coreDirBuffer)) {
+            nk_console_show_message(menu->console, "The core directory could not be scanned");
+        }
+        SDL_Libretro_MenuUpdateLoadGameFilter(menu);
+        menu->settingsDirty = true;
+    }
+    if (SDL_Libretro_MenuSettingDiffers(menu->saveDirBuffer, SDL_Libretro_GetSaveDirectory(lr))) {
+        SDL_Libretro_SetSaveDirectory(lr, menu->saveDirBuffer);
+        menu->settingsDirty = true;
+    }
+    if (SDL_Libretro_MenuSettingDiffers(menu->systemDirBuffer, SDL_Libretro_GetSystemDirectory(lr))) {
+        SDL_Libretro_SetSystemDirectory(lr, menu->systemDirBuffer);
+        menu->settingsDirty = true;
+    }
+    if (SDL_Libretro_MenuSettingDiffers(menu->browseDirBuffer, lr->fileBrowserStartDirectory)) {
+        SDL_strlcpy(lr->fileBrowserStartDirectory, menu->browseDirBuffer, sizeof(lr->fileBrowserStartDirectory));
+        SDL_Libretro_MenuSetBrowseDirectory(menu);
+        menu->settingsDirty = true;
+    }
+    if (SDL_Libretro_MenuSettingDiffers(menu->usernameBuffer, SDL_Libretro_GetUsername(lr))) {
+        SDL_Libretro_SetUsername(lr, menu->usernameBuffer);
+        menu->settingsDirty = true;
+    }
 }
 
 /**
@@ -1501,14 +1545,17 @@ void SDL_Libretro_ToggleMenu(SDL_LibretroMenu* menu) {
  * @param event the event to handle; it is not modified.
  * @returns true when the menu consumed the event: do not forward it to
  *          SDL_Libretro_HandleEvent(). This happens for the hotkey inputs
- *          above, and for gameplay input swallowed while the menu is open.
+ *          above, and for input swallowed while the menu is open: keyboard
+ *          and text input, mouse, gamepad and joystick buttons, axes and
+ *          sensors, touch, and pen.
  *          false when the event should be handled as usual: the menu is
- *          closed, menu or event is NULL, the event is an application event
- *          (SDL_EVENT_USER and above), or it is a lifecycle event (quit,
- *          drop-file, window, and gamepad/joystick add/remove) which always
- *          passes through so the application and frontend still see it. The
- *          release of a key that was already held when the menu opened passes
- *          through too, so the press it answers isn't left stuck down.
+ *          closed, menu or event is NULL, or the event is not input. Quit
+ *          and the other lifecycle events, window, display, render and audio
+ *          device events, device add/remove, clipboard, drops, and
+ *          application events (SDL_EVENT_USER and above) always pass through
+ *          so the application and frontend still see them. The release of a
+ *          key that was already held when the menu opened passes through
+ *          too, so the press it answers isn't left stuck down.
  *
  * Nuklear only sees events that arrive between SDL_Libretro_RenderMenu() and
  * the next SDL_Libretro_UpdateMenu(), as when events are polled at the top of
@@ -1526,13 +1573,21 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
     nk_gamepad_sdl3_handle_event(&menu->gamepads, (SDL_Event*)event);
 
     // An option changed: mark the core pages for a rebuild. The menu's own
-    // writes consume the dirty flag as they happen, so only outside changes
-    // go stale here. Never swallowed; the application still sees the event.
+    // writes record the revision as they happen, so only outside changes go
+    // stale here. Never swallowed, and SDL_Libretro_AreOptionsDirty() is left
+    // untouched, so the application still sees both the event and the flag.
     if (event->type == SDL_EVENT_LIBRETRO_OPTIONS_CHANGED) {
-        if (SDL_Libretro_AreOptionsDirty(menu->lr)) {
+        if (menu->seenOptionsRevision != menu->lr->optionsRevision) {
+            menu->seenOptionsRevision = menu->lr->optionsRevision;
             menu->optionsStale = true;
         }
         return false;
+    }
+
+    // Follow fullscreen changes made outside the menu.
+    if ((event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || event->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) &&
+            event->window.windowID == SDL_GetWindowID(menu->lr->window)) {
+        menu->fullscreenChecked = (nk_bool)(event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
     }
 
     // Hotkeys. Both edges of a hotkey are consumed so the core never sees an
@@ -1588,31 +1643,33 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
     // Feed a copy so coordinate conversion doesn't mutate the caller's event.
     // Nuklear only takes input between nk_input_begin and nk_input_end, so
     // events arriving outside that window are dropped.
+    // The application's own render scale is put back afterwards.
     if (menu->inputActive) {
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
+        SDL_GetRenderScale(menu->lr->renderer, &scaleX, &scaleY);
         SDL_SetRenderScale(menu->lr->renderer, menu->renderScale, menu->renderScale);
         SDL_Event converted = *event;
         SDL_ConvertEventToRenderCoordinates(menu->lr->renderer, &converted);
         nk_sdl_handle_event(menu->ctx, &converted);
-        SDL_SetRenderScale(menu->lr->renderer, 1.0f, 1.0f);
+        SDL_SetRenderScale(menu->lr->renderer, scaleX, scaleY);
     }
 
-    // Lifecycle events stay visible to the application and the frontend even
-    // while the menu swallows gameplay input.
-    switch (event->type) {
-        case SDL_EVENT_QUIT:
-        case SDL_EVENT_DROP_FILE:
-        case SDL_EVENT_GAMEPAD_ADDED:
-        case SDL_EVENT_GAMEPAD_REMOVED:
-        case SDL_EVENT_JOYSTICK_ADDED:
-        case SDL_EVENT_JOYSTICK_REMOVED:
-            return false;
-        default:
-            break;
-    }
-    if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST) {
-        return false;
-    }
-    return true;
+    // Only input is the menu's to swallow. Everything else (quit and the
+    // other lifecycle events, window, display, render and audio device
+    // events, device add/remove, clipboard, drops) stays visible to the
+    // application and the frontend.
+    // The ranges stop short of each group's device add/remove and other
+    // notifications; the touch range covers its gestures.
+    Uint32 type = event->type;
+    return (type >= SDL_EVENT_KEY_DOWN && type <= SDL_EVENT_TEXT_INPUT) ||
+        type == SDL_EVENT_TEXT_EDITING_CANDIDATES ||
+        (type >= SDL_EVENT_MOUSE_MOTION && type <= SDL_EVENT_MOUSE_WHEEL) ||
+        (type >= SDL_EVENT_JOYSTICK_AXIS_MOTION && type <= SDL_EVENT_JOYSTICK_BUTTON_UP) ||
+        (type >= SDL_EVENT_GAMEPAD_AXIS_MOTION && type <= SDL_EVENT_GAMEPAD_BUTTON_UP) ||
+        (type >= SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN && type <= SDL_EVENT_GAMEPAD_SENSOR_UPDATE) ||
+        (type >= SDL_EVENT_FINGER_DOWN && type < SDL_EVENT_FINGER_DOWN + 0x100) ||
+        (type >= SDL_EVENT_PEN_PROXIMITY_IN && type <= SDL_EVENT_PEN_AXIS);
 }
 
 /**
@@ -1637,8 +1694,8 @@ static void SDL_Libretro_MenuRebuildCoreMenus(SDL_LibretroMenu* menu, bool justO
         return;
     }
 
-    if (justOpened && SDL_Libretro_UpdateOptionVisibility(lr)) {
-        SDL_Libretro_AreOptionsDirty(lr);
+    if (justOpened) {
+        SDL_Libretro_UpdateOptionVisibility(lr);
     }
     SDL_Libretro_MenuBuildOptions(menu);
     SDL_Libretro_MenuBuildControllers(menu);
@@ -1648,6 +1705,7 @@ static void SDL_Libretro_MenuRebuildCoreMenus(SDL_LibretroMenu* menu, bool justO
     SDL_Libretro_MenuBuildGamepads(menu);
     SDL_Libretro_MenuUpdateLoadGameFilter(menu);
     menu->optionsStale = false;
+    menu->seenOptionsRevision = lr->optionsRevision;
     menu->builtOptionCount = lr->core.optionCount;
     menu->builtCoreGeneration = lr->coreGeneration;
 }
@@ -1875,9 +1933,13 @@ void SDL_Libretro_RenderMenu(SDL_LibretroMenu* menu) {
     // Flush whenever nk_begin ran this frame, even if a callback closed the
     // menu mid-frame, so nk_clear always pairs with it.
     if (menu->uiBuilt) {
+        // Draw at the menu's scale, then put the application's back.
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
+        SDL_GetRenderScale(menu->lr->renderer, &scaleX, &scaleY);
         SDL_SetRenderScale(menu->lr->renderer, menu->renderScale, menu->renderScale);
         nk_sdl_render(menu->ctx, NK_ANTI_ALIASING_ON);
-        SDL_SetRenderScale(menu->lr->renderer, 1.0f, 1.0f);
+        SDL_SetRenderScale(menu->lr->renderer, scaleX, scaleY);
         nk_console_sdl_update_text_input(menu->console, menu->lr->window);
         menu->uiBuilt = false;
     }
