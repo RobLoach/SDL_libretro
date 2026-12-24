@@ -1021,7 +1021,6 @@ static bool SDL_Libretro_InitAudio(SDL_Libretro* lr);
 static void SDL_Libretro_CloseAudio(SDL_Libretro* lr);
 static void SDL_Libretro_InputPoll(void);
 static int16_t SDL_Libretro_InputState(unsigned port, unsigned device, unsigned index, unsigned id);
-static bool SDL_Libretro_RewindStep(SDL_Libretro* lr);
 static void SDL_Libretro_OsdPush(SDL_Libretro* lr, const char* msg, double durationSec, unsigned priority, enum retro_message_type type, int8_t progress);
 static void SDL_Libretro_OsdExpire(SDL_Libretro* lr);
 static void SDL_Libretro_FreeMessages(SDL_Libretro* lr);

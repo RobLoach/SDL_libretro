@@ -1500,7 +1500,10 @@ static void rewind_stub_run(void) {
 
 static bool g_rewindStubReady = true;
 
+static int g_rewindStubSizeCalls = 0;
+
 static size_t rewind_stub_size(void) {
+    g_rewindStubSizeCalls++;
     // Like RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE cores, no size until ready.
     return g_rewindStubReady ? sizeof(g_rewindState) : 0;
 }
@@ -1516,10 +1519,39 @@ static bool rewind_stub_serialize(void* data, size_t size) {
     return true;
 }
 
+static bool g_rewindStubRejectState = false;
+
 static bool rewind_stub_unserialize(const void* data, size_t size) {
     if (size < sizeof(g_rewindState)) return false;
     SDL_memcpy(g_rewindState, data, sizeof(g_rewindState));
-    return true;
+    // A core can reject a state after applying part of it.
+    return !g_rewindStubRejectState;
+}
+
+/**
+ * Memory functions that count allocations, and fail them while g_rewindFailAlloc
+ * is set, to stand in for a rewind buffer too large to allocate.
+ */
+static SDL_malloc_func g_rewindMalloc;
+static SDL_calloc_func g_rewindCalloc;
+static SDL_realloc_func g_rewindRealloc;
+static SDL_free_func g_rewindFree;
+static bool g_rewindFailAlloc = false;
+static int g_rewindAllocCalls = 0;
+
+static void* SDLCALL rewind_test_malloc(size_t size) {
+    g_rewindAllocCalls++;
+    return g_rewindFailAlloc ? NULL : g_rewindMalloc(size);
+}
+
+static void* SDLCALL rewind_test_calloc(size_t nmemb, size_t size) {
+    g_rewindAllocCalls++;
+    return g_rewindFailAlloc ? NULL : g_rewindCalloc(nmemb, size);
+}
+
+static void* SDLCALL rewind_test_realloc(void* mem, size_t size) {
+    g_rewindAllocCalls++;
+    return g_rewindFailAlloc ? NULL : g_rewindRealloc(mem, size);
 }
 
 static int SDLCALL test_RewindBuffer(void *arg) {
@@ -1583,9 +1615,9 @@ static int SDLCALL test_RewindBuffer(void *arg) {
     size_t fullUsage = SDL_Libretro_GetRewindMemoryUsage(lr);
     SDLTest_AssertCheck(fullUsage > fixedUsage, "GetRewindMemoryUsage counts the history, got %zu", fullUsage);
 
-    SDL_Libretro_RewindStep(lr);
+    SDL_Libretro_RewindStepState(lr);
     SDLTest_AssertCheck(g_rewindState[0] == 2, "Step back restores the previous state");
-    SDL_Libretro_RewindStep(lr);
+    SDL_Libretro_RewindStepState(lr);
     SDLTest_AssertCheck(g_rewindState[0] == 1, "Step back again restores the earlier state");
     SDLTest_AssertCheck(SDL_fabs(SDL_Libretro_GetRewindRemaining(lr) - 1.0 / 60.0) < 0.0001,
         "GetRewindRemaining shrinks as it steps back");
@@ -1601,6 +1633,59 @@ static int SDLCALL test_RewindBuffer(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryLimit(lr) == (size_t)60 * sizeof(g_rewindState), "Duration budget equals snapshots * state size");
     SDLTest_AssertCheck(SDL_Libretro_SetRewindMemoryDuration(lr, 0.0) == false, "Non-positive duration rejected");
     SDLTest_AssertCheck(SDL_Libretro_SetRewindMemoryDuration(NULL, 1.0) == false, "NULL context rejected");
+    // A span too long to count, or whose byte total would wrap, saturates.
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindMemoryDuration(lr, 1.0e300) == true, "Huge rewind duration accepted");
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryLimit(lr) == SDL_SIZE_MAX, "Huge duration saturates the budget");
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindMemoryDuration(lr, (double)(SDL_SIZE_MAX / 64)) == true, "Wrapping rewind duration accepted");
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryLimit(lr) == SDL_SIZE_MAX, "Wrapping byte total saturates the budget");
+
+    // A state the core rejects may be partly applied, so it drops the history like a successful load.
+    SDL_Libretro_SetRewindMemoryLimit(lr, 0);
+    for (int k = 0; k < 3; k++) {
+        SDL_memset(g_rewindState, (unsigned char)k, sizeof(g_rewindState));
+        SDL_Libretro_RewindCapture(lr);
+    }
+    SDLTest_AssertCheck(lr->rewindCount == 2, "History captured before the state loads");
+    unsigned char loaded[sizeof(g_rewindState)];
+    SDL_memset(loaded, 9, sizeof(loaded));
+    g_rewindStubRejectState = true;
+    SDLTest_AssertCheck(SDL_Libretro_LoadState_IO(lr, SDL_IOFromConstMem(loaded, sizeof(loaded)), true) == false, "Rejected state fails to load");
+    g_rewindStubRejectState = false;
+    SDLTest_AssertCheck(lr->rewindCount == 0 && !lr->rewindHasReference, "Rejected state clears the rewind history");
+    for (int k = 0; k < 3; k++) {
+        SDL_memset(g_rewindState, (unsigned char)k, sizeof(g_rewindState));
+        SDL_Libretro_RewindCapture(lr);
+    }
+    SDLTest_AssertCheck(SDL_Libretro_LoadState_IO(lr, SDL_IOFromConstMem(loaded, sizeof(loaded)), true) == true, "Accepted state loads");
+    SDLTest_AssertCheck(lr->rewindCount == 0, "Loaded state clears the rewind history");
+
+    // Held to its byte budget, each capture reuses the buffer of the snapshot it evicts rather than allocating another.
+    // The budget is half of what seven snapshots take, as their size depends on SDL_LIBRETRO_ENABLE_REWIND_DELTA.
+    for (int k = 0; k < 8; k++) {
+        g_rewindState[0] = (unsigned char)k;
+        g_rewindState[31] = (unsigned char)(k * 7);
+        SDL_Libretro_RewindCapture(lr);
+    }
+    size_t budget = lr->rewindBytes / 2;
+    SDL_Libretro_SetRewindMemoryLimit(lr, budget);
+    SDLTest_AssertCheck(lr->rewindCount == 3 && lr->rewindBytes <= budget, "Byte budget caps the history at %u snapshots", lr->rewindCount);
+    SDL_GetMemoryFunctions(&g_rewindMalloc, &g_rewindCalloc, &g_rewindRealloc, &g_rewindFree);
+    SDL_SetMemoryFunctions(rewind_test_malloc, rewind_test_calloc, rewind_test_realloc, g_rewindFree);
+    g_rewindAllocCalls = 0;
+    for (int k = 8; k < 14; k++) {
+        g_rewindState[0] = (unsigned char)k;
+        g_rewindState[31] = (unsigned char)(k * 7);
+        SDL_Libretro_RewindCapture(lr);
+    }
+    int steadyAllocCalls = g_rewindAllocCalls;
+    SDL_SetMemoryFunctions(g_rewindMalloc, g_rewindCalloc, g_rewindRealloc, g_rewindFree);
+    SDLTest_AssertCheck(steadyAllocCalls == 0, "No allocation per capture at the byte budget, got %d", steadyAllocCalls);
+    SDLTest_AssertCheck(lr->rewindCount == 3 && lr->rewindBytes <= budget, "History stays within the byte budget");
+    SDL_Libretro_RewindStepState(lr);
+    SDLTest_AssertCheck(g_rewindState[0] == 12 && g_rewindState[31] == (unsigned char)(12 * 7), "Step back through reused buffers restores the previous state");
+#ifdef SDL_LIBRETRO_ENABLE_REWIND_DELTA
+    SDLTest_AssertCheck(SDL_Libretro_GetRewindMemoryUsage(lr) >= fixedUsage + SDL_Libretro_RewindMaxEncodedSize(sizeof(g_rewindState)), "Memory usage counts the delta encode buffer");
+#endif
 
     // With a buffer, negative speed rewinds; disabling rewind mid-rewind resumes play.
     SDL_Libretro_SetSpeed(lr, -1.0f);
@@ -1639,6 +1724,26 @@ static int SDLCALL test_RewindBuffer(void *arg) {
     SDL_Libretro_RewindCapture(lr);
     SDL_Libretro_RewindCapture(lr);
     SDLTest_AssertCheck(lr->rewindReference != NULL && lr->rewindCount == 1, "Capture allocates once the core reports a size");
+
+    // Buffers that can't be allocated turn rewind off, rather than being retried on every captured frame.
+    SDL_GetMemoryFunctions(&g_rewindMalloc, &g_rewindCalloc, &g_rewindRealloc, &g_rewindFree);
+    SDL_SetMemoryFunctions(rewind_test_malloc, rewind_test_calloc, rewind_test_realloc, g_rewindFree);
+    g_rewindFailAlloc = true;
+    bool allocated = SDL_Libretro_SetRewindEnabled(lr, true, 16, 1);
+    g_rewindFailAlloc = false;
+    SDL_SetMemoryFunctions(g_rewindMalloc, g_rewindCalloc, g_rewindRealloc, g_rewindFree);
+    SDLTest_AssertCheck(allocated == false && SDL_Libretro_GetRewindEnabled(lr) == false, "Failed rewind allocation disables rewind");
+    g_rewindStubSizeCalls = 0;
+    SDL_Libretro_RewindCapture(lr);
+    SDLTest_AssertCheck(g_rewindStubSizeCalls == 0 && lr->rewindReference == NULL, "Failed rewind allocation is not retried each frame");
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindEnabled(lr, true, 16, 1) == true && lr->rewindReference != NULL, "Enabling rewind again retries the allocation");
+
+    // The state size is only asked of a core with a game loaded.
+    SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
+    lr->core.gameLoaded = false;
+    g_rewindStubSizeCalls = 0;
+    SDLTest_AssertCheck(SDL_Libretro_SetRewindMemoryDuration(lr, 1.0) == false, "Duration budget needs a loaded game");
+    SDLTest_AssertCheck(g_rewindStubSizeCalls == 0, "State size not queried without a game");
 
     SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
     lr->core.symbols.handle = NULL; /* let Destroy skip core teardown (stub has no real module/symbols) */
@@ -5206,9 +5311,15 @@ static int SDLCALL test_AudioSingleSampleFlush(void *arg) {
         SDL_memset(g_rewindState, (unsigned char)k, sizeof(g_rewindState));
         SDL_Libretro_RewindCapture(lr);
     }
+    // One snapshot's worth of time is owed, so this update steps back exactly once.
+    SDL_Libretro_SetSpeed(lr, -1.0f);
+    lr->core.lastTickNS = 0;
+    lr->core.speedAccumulator = 1.0 / lr->core.fps;
     before = SDL_GetAudioStreamQueued(lr->core.audioStream);
-    SDLTest_AssertCheck(SDL_Libretro_RewindStep(lr) == true, "Rewind step succeeds");
+    SDL_Libretro_Update(lr);
     queued = SDL_GetAudioStreamQueued(lr->core.audioStream);
+    SDL_Libretro_SetSpeed(lr, 1.0f);
+    SDLTest_AssertCheck(lr->rewindCount == 1 && g_rewindState[0] == 1, "Rewind step succeeds");
     SDLTest_AssertCheck(lr->core.singleSampleCount == 0, "Single samples flushed after the rewind step (%zu pending)", lr->core.singleSampleCount);
     SDLTest_AssertCheck(queued - before == 100 * (int)sizeof(int16_t) * 2, "Rewind single samples queued after the step (%d bytes)", queued - before);
 
