@@ -3967,7 +3967,7 @@ static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
     SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "LATE", 4) == 0, "SRAM is saved after enabling auto-save late");
     SDL_free(file);
 
-    // A backup that's already there is the older save, so it's kept.
+    // A backup that's already there is a different save, so both are kept.
     SDL_Libretro_SetSRAMAutoSave(lr, false);
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds without auto-save again");
     SDL_Libretro_SetSRAMAutoSave(lr, true);
@@ -3977,10 +3977,20 @@ static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
     file = (char*)SDL_LoadFile(bakPath, &fileSize);
     SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "NEXT", 4) == 0, "An existing backup isn't replaced");
     SDL_free(file);
+    char bakPath1[1024];
+    SDL_snprintf(bakPath1, sizeof(bakPath1), "%s1", bakPath);
+    file = (char*)SDL_LoadFile(bakPath1, &fileSize);
+    SDLTest_AssertCheck(file && fileSize >= 4 && SDL_memcmp(file, "LATE", 4) == 0, "The newer file is kept beside it");
+    SDL_free(file);
+    SDL_RemovePath(bakPath1);
 
     // When the backup can't be made, the file isn't replaced.
     SDL_RemovePath(bakPath);
     SDL_CreateDirectory(bakPath);
+    for (int i = 1; i <= 9; i++) {
+        SDL_snprintf(bakPath1, sizeof(bakPath1), "%s%d", bakPath, i);
+        SDL_CreateDirectory(bakPath1);
+    }
     SDL_Libretro_SetSRAMAutoSave(lr, false);
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds without auto-save a third time");
     SDL_Libretro_SetSRAMAutoSave(lr, true);
@@ -3992,6 +4002,10 @@ static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
     SDL_free(file);
 
     SDL_Libretro_Destroy(lr);
+    for (int i = 1; i <= 9; i++) {
+        SDL_snprintf(bakPath1, sizeof(bakPath1), "%s%d", bakPath, i);
+        SDL_RemovePath(bakPath1);
+    }
     SDL_RemovePath(bakPath);
     SDL_RemovePath(srmPath);
     SDL_RemovePath(saveDir);
