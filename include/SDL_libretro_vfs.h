@@ -38,10 +38,14 @@ __declspec(dllimport) int __stdcall SetEndOfFile(void* hFile);
 #elif defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE) || defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_EMSCRIPTEN)
 #include <sys/types.h>
 #include <unistd.h>
-// glibc hides ftruncate() in strict ISO C mode (-std=c99 with no feature test
-// macros such as _POSIX_C_SOURCE), where truncate is unsupported.
-#if !defined(__GLIBC__) || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 199309L)
 #define SDL_LIBRETRO_VFS_HAVE_FTRUNCATE
+// glibc hides ftruncate() in strict ISO C mode (-std=c99 with no feature test
+// macros such as _POSIX_C_SOURCE), so its 64-bit variant is declared by hand.
+#if defined(__GLIBC__) && !(defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 199309L)
+extern int ftruncate64(int fd, __off64_t length);
+#define SDL_LIBRETRO_VFS_FTRUNCATE(fd, length) ftruncate64(fd, (__off64_t)(length))
+#else
+#define SDL_LIBRETRO_VFS_FTRUNCATE(fd, length) ftruncate(fd, (off_t)(length))
 #endif
 #endif
 
@@ -271,7 +275,7 @@ static int64_t SDL_Libretro_VFS_Truncate(struct retro_vfs_file_handle* stream, i
     // the end writes out pending data and discards read-ahead, so nothing
     // stale from beyond the new length is served or written back afterwards.
     else if (SDL_SeekIO(stream->io, 0, SDL_IO_SEEK_END) >= 0 && SDL_FlushIO(stream->io)) {
-        ok = ftruncate(fd, (off_t)length) == 0;
+        ok = SDL_LIBRETRO_VFS_FTRUNCATE(fd, length) == 0;
         if (!ok) SDL_SetError("[SDL_Libretro] VFS truncate: ftruncate failed");
     }
 #else
