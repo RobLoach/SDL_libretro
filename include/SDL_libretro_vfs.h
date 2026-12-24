@@ -27,6 +27,28 @@
  * Provides GET_VFS_INTERFACE v1–v4.
  */
 
+// Truncating an open file needs the handle SDL_IOStream is using underneath.
+#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
+// Declared by hand to keep <windows.h> out of the including file.
+#ifdef __cplusplus
+extern "C"
+#endif
+__declspec(dllimport) int __stdcall SetEndOfFile(void* hFile);
+#define SDL_LIBRETRO_VFS_HAVE_SETENDOFFILE
+#elif defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE) || defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_EMSCRIPTEN)
+#include <sys/types.h>
+#include <unistd.h>
+#define SDL_LIBRETRO_VFS_HAVE_FTRUNCATE
+// glibc hides ftruncate() in strict ISO C mode (-std=c99 with no feature test
+// macros such as _POSIX_C_SOURCE), so its 64-bit variant is declared by hand.
+#if defined(__GLIBC__) && !(defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 199309L)
+extern int ftruncate64(int fd, __off64_t length);
+#define SDL_LIBRETRO_VFS_FTRUNCATE(fd, length) ftruncate64(fd, (__off64_t)(length))
+#else
+#define SDL_LIBRETRO_VFS_FTRUNCATE(fd, length) ftruncate(fd, (off_t)(length))
+#endif
+#endif
+
 /**
  * @internal
  */
@@ -93,22 +115,26 @@ static struct retro_vfs_file_handle* SDL_Libretro_VFS_Open(const char* path, uns
     bool read = (mode & RETRO_VFS_FILE_ACCESS_READ) != 0;
     bool write = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
 
-    if (read && write) {
-        sdlMode = update ? "r+b" : "w+b";
+    // At least one of READ or WRITE is required.
+    if (!read && !write) return NULL;
+
+    // UPDATE_EXISTING must preserve existing contents rather than truncate,
+    // and must not create a missing file: "r+b" does both, with or without
+    // read access.
+    if (write && update) {
+        sdlMode = "r+b";
+    }
+    else if (read && write) {
+        sdlMode = "w+b";
     }
     else if (write) {
-        // UPDATE_EXISTING must preserve existing contents rather than truncate.
-        sdlMode = update ? "r+b" : "wb";
+        sdlMode = "wb";
     }
     else {
         sdlMode = "rb";
     }
 
     SDL_IOStream* io = SDL_IOFromFile(path, sdlMode);
-    // UPDATE_EXISTING still permits creating a missing file, but "r+b" cannot.
-    if (!io && write && !read && update) {
-        io = SDL_IOFromFile(path, "wb");
-    }
     if (!io) return NULL;
 
     return SDL_Libretro_VFS_WrapIO(io, path, mode);
@@ -165,7 +191,7 @@ static int64_t SDL_Libretro_VFS_Seek(struct retro_vfs_file_handle* stream, int64
  */
 static int64_t SDL_Libretro_VFS_Read(struct retro_vfs_file_handle* stream, void* s, uint64_t len) {
     if (!stream || !s) return -1;
-    size_t n = SDL_ReadIO(stream->io, s, (size_t)len);
+    size_t n = SDL_ReadIO(stream->io, s, (size_t)SDL_min(len, (uint64_t)SDL_SIZE_MAX));
     if (n == 0 && SDL_GetIOStatus(stream->io) == SDL_IO_STATUS_ERROR) return -1;
     return (int64_t)n;
 }
@@ -175,7 +201,7 @@ static int64_t SDL_Libretro_VFS_Read(struct retro_vfs_file_handle* stream, void*
  */
 static int64_t SDL_Libretro_VFS_Write(struct retro_vfs_file_handle* stream, const void* s, uint64_t len) {
     if (!stream || !s) return -1;
-    size_t n = SDL_WriteIO(stream->io, s, (size_t)len);
+    size_t n = SDL_WriteIO(stream->io, s, (size_t)SDL_min(len, (uint64_t)SDL_SIZE_MAX));
     if (n == 0 && SDL_GetIOStatus(stream->io) == SDL_IO_STATUS_ERROR) return -1;
     return (int64_t)n;
 }
@@ -206,7 +232,9 @@ static int SDL_Libretro_VFS_Rename(const char* old_path, const char* new_path) {
  * @internal
  * Truncate a file to a specified size.
  *
- * @param stream An open handle with write access. Stays usable afterwards, even on failure where possible.
+ * The file is resized in place through the native handle SDL has open for it.
+ *
+ * @param stream An open handle with write access.
  * @param length The target size of the file in bytes. Must be non-negative.
  *
  * @return 0 on success. On error, -1 is returned.
@@ -214,100 +242,52 @@ static int SDL_Libretro_VFS_Rename(const char* old_path, const char* new_path) {
 static int64_t SDL_Libretro_VFS_Truncate(struct retro_vfs_file_handle* stream, int64_t length) {
     if (!stream || length < 0) return -1;
 
-    // Read-only handles are skipped because the below updates
-    // the stream->path. This shouldn't happen for read-only content.
+    // Read-only handles can't be resized.
     if ((stream->mode & RETRO_VFS_FILE_ACCESS_WRITE) == 0) return -1;
 
-    int64_t cur_size = SDL_GetIOSize(stream->io);
-    if (cur_size < 0) return -1;
+    SDL_PropertiesID props = SDL_GetIOProperties(stream->io);
+    if (!props) return -1;
 
     // Preserve the caller's read/write position across the operation.
     int64_t orig_pos = SDL_TellIO(stream->io);
+    bool ok = false;
 
-    if (length >= cur_size) {
-        // Grow: seek to end and pad with zeros in chunks.
-        if (SDL_SeekIO(stream->io, 0, SDL_IO_SEEK_END) < 0) return -1;
-        int64_t to_pad = length - cur_size;
-        if (to_pad > 0) {
-            Uint8 zeros[4096];
-            SDL_memset(zeros, 0, sizeof(zeros));
-            while (to_pad > 0) {
-                size_t chunk = (to_pad < (int64_t)sizeof(zeros)) ? (size_t)to_pad : sizeof(zeros);
-                if (SDL_WriteIO(stream->io, zeros, chunk) != chunk) return -1;
-                to_pad -= (int64_t)chunk;
-            }
-        }
-        if (orig_pos >= 0) SDL_SeekIO(stream->io, orig_pos, SDL_IO_SEEK_SET);
-        return 0;
+#if defined(SDL_LIBRETRO_VFS_HAVE_SETENDOFFILE)
+    void* handle = SDL_GetPointerProperty(props, SDL_PROP_IOSTREAM_WINDOWS_HANDLE_POINTER, NULL);
+    if (!handle) {
+        SDL_SetError("[SDL_Libretro] VFS truncate: stream has no file handle");
     }
+    // SetEndOfFile() cuts (or extends) at the file pointer. Seeking through
+    // SDL also drops its read-ahead buffer.
+    else if (SDL_FlushIO(stream->io) && SDL_SeekIO(stream->io, length, SDL_IO_SEEK_SET) >= 0) {
+        ok = SetEndOfFile(handle) != 0;
+        if (!ok) SDL_SetError("[SDL_Libretro] VFS truncate: SetEndOfFile failed");
+    }
+#elif defined(SDL_LIBRETRO_VFS_HAVE_FTRUNCATE)
+    int fd = (int)SDL_GetNumberProperty(props, SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER, -1);
+    if (fd < 0) {
+        SDL_SetError("[SDL_Libretro] VFS truncate: stream has no file descriptor");
+    }
+    else if ((int64_t)(off_t)length != length) {
+        SDL_SetError("[SDL_Libretro] VFS truncate: length does not fit in off_t");
+    }
+    // SDL may be buffering through stdio on top of the descriptor. Seeking to
+    // the end writes out pending data and discards read-ahead, so nothing
+    // stale from beyond the new length is served or written back afterwards.
+    else if (SDL_SeekIO(stream->io, 0, SDL_IO_SEEK_END) >= 0 && SDL_FlushIO(stream->io)) {
+        ok = SDL_LIBRETRO_VFS_FTRUNCATE(fd, length) == 0;
+        if (!ok) SDL_SetError("[SDL_Libretro] VFS truncate: ftruncate failed");
+    }
+#else
+    (void)props;
+    SDL_SetError("[SDL_Libretro] VFS truncate is not supported in this build");
+#endif
 
-    // Shrink: read the bytes we're keeping into memory, write them to a sibling
-    // temp file, then rename it over the original. Portable (no OS-specific
-    // truncate call) at the cost of buffering the kept prefix, and the original
-    // is only replaced once the new contents are fully on disk.
-    void* kept = SDL_malloc(length > 0 ? (size_t)length : 1);
-    if (!kept) return -1;
-    if (length > 0) {
-        if (SDL_SeekIO(stream->io, 0, SDL_IO_SEEK_SET) < 0 ||
-            SDL_ReadIO(stream->io, kept, (size_t)length) != (size_t)length) {
-            SDL_free(kept);
-            if (orig_pos >= 0) SDL_SeekIO(stream->io, orig_pos, SDL_IO_SEEK_SET);
-            return -1;
-        }
-    }
-
-    char* tmpPath = NULL;
-    if (SDL_asprintf(&tmpPath, "%s.tmp", stream->path) < 0 || !tmpPath) {
-        SDL_free(kept);
-        if (orig_pos >= 0) SDL_SeekIO(stream->io, orig_pos, SDL_IO_SEEK_SET);
-        return -1;
-    }
-    bool saved = SDL_SaveFile(tmpPath, kept, (size_t)length);
-    SDL_free(kept);
-    if (!saved) {
-        // The original file and handle are untouched.
-        SDL_RemovePath(tmpPath);
-        SDL_free(tmpPath);
-        if (orig_pos >= 0) SDL_SeekIO(stream->io, orig_pos, SDL_IO_SEEK_SET);
-        return -1;
-    }
-
-    // POSIX can rename over a file that is still open, which keeps the old
-    // handle alive as a fallback until the new one opens. Windows refuses to
-    // replace an open file, so close the handle and retry.
-    bool renamed = SDL_RenamePath(tmpPath, stream->path);
-    if (!renamed) {
-        SDL_CloseIO(stream->io);
-        stream->io = NULL;
-        renamed = SDL_RenamePath(tmpPath, stream->path);
-        if (!renamed) SDL_RemovePath(tmpPath);
-    }
-    SDL_free(tmpPath);
-
-    // Reopen for continued use, falling back to read-only rather than leaving
-    // the handle without a stream.
-    SDL_IOStream* io = SDL_IOFromFile(stream->path, "r+b");
-    if (!io) io = SDL_IOFromFile(stream->path, "rb");
-    if (io) {
-        if (stream->io) SDL_CloseIO(stream->io);
-        stream->io = io;
-    }
-    if (!stream->io) {
-        SDL_SetError("[SDL_Libretro] VFS truncate could not reopen '%s'", stream->path);
-        return -1;
-    }
-
-    if (!renamed) {
-        // The original contents survived; put the position back as it was.
-        if (orig_pos >= 0) SDL_SeekIO(stream->io, orig_pos, SDL_IO_SEEK_SET);
-        return -1;
-    }
-
-    // Restore the position, clamped to the new (smaller) length.
+    // Restore the position, on failure too, clamped to the new length.
     if (orig_pos >= 0) {
-        SDL_SeekIO(stream->io, orig_pos < length ? orig_pos : length, SDL_IO_SEEK_SET);
+        SDL_SeekIO(stream->io, (ok && orig_pos > length) ? length : orig_pos, SDL_IO_SEEK_SET);
     }
-    return io ? 0 : -1;
+    return ok ? 0 : -1;
 }
 
 /**
@@ -363,7 +343,10 @@ static int SDL_Libretro_VFS_Stat(const char* path, int32_t* size) {
 static int SDL_Libretro_VFS_Mkdir(const char* dir) {
     if (!dir) return -1;
     SDL_PathInfo info;
-    if (SDL_GetPathInfo(dir, &info)) return -2; /* already exists */
+    if (SDL_GetPathInfo(dir, &info)) {
+        // -2 means the directory already exists; anything else in the way is an error.
+        return info.type == SDL_PATHTYPE_DIRECTORY ? -2 : -1;
+    }
     return SDL_CreateDirectory(dir) ? 0 : -1;
 }
 
@@ -397,14 +380,17 @@ static SDL_EnumerationResult SDLCALL SDL_Libretro_DirCallback(void* userdata, co
         ctx->capacity = newCap;
     }
 
+    /* Determine if entry is a directory. SDL hands over the directory with a
+     * trailing separator; the path is allocated so it is never truncated. */
+    char* fullpath = NULL;
+    if (SDL_asprintf(&fullpath, "%s%s", dirname, fname) < 0 || !fullpath) return SDL_ENUM_FAILURE;
+    SDL_PathInfo info;
+    bool isDir = ctx->getPathInfo(fullpath, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+    SDL_free(fullpath);
+
     ctx->names[ctx->count] = SDL_strdup(fname);
     if (!ctx->names[ctx->count]) return SDL_ENUM_FAILURE;
-
-    /* Determine if entry is a directory. */
-    char fullpath[SDL_LIBRETRO_MAX_PATH];
-    SDL_snprintf(fullpath, sizeof(fullpath), "%s%s", dirname, fname);
-    SDL_PathInfo info;
-    ctx->isDir[ctx->count] = ctx->getPathInfo(fullpath, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+    ctx->isDir[ctx->count] = isDir;
     ctx->count++;
     return SDL_ENUM_CONTINUE;
 }
