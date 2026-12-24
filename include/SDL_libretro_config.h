@@ -22,24 +22,6 @@ static void SDL_Libretro_SanitizeSectionName(char* dst, size_t dstSize, const ch
 }
 
 /**
- * Reads a top-level integer setting, when it's saved and within the given range.
- *
- * Anything else is ignored with a warning, rather than being wrapped or
- * truncated by a cast into something the user never asked for.
- */
-static bool SDL_Libretro_GetConfigInt(const SDL_ini* ini, const char* key, Sint64 min, Sint64 max, Sint64* value) {
-    if (!INI_HasValue(ini, NULL, key)) return false;
-    // A value that isn't a number reads as out of range.
-    Sint64 saved = INI_GetInt(ini, NULL, key, min - 1);
-    if (saved < min || saved > max) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Ignoring config '%s = %s': not a number in range", key, INI_GetString(ini, NULL, key, ""));
-        return false;
-    }
-    *value = saved;
-    return true;
-}
-
-/**
  * Initializes the config system based on the given file.
  *
  * Will load the configuration from the file, and save it when a game unloads, when destroying the instance, or with SDL_Libretro_SaveConfig().
@@ -93,22 +75,18 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
     }
     lr->ini = ini;
 
-    // Get all the configs. Numbers are range checked before they're cast for their setter.
-    Sint64 number = 0;
+    // Get all the configs. INI_GetUint32() keeps the current value for a
+    // number that doesn't fit, and the setters ignore one they don't accept.
     if (INI_HasValue(ini, NULL, "volume"))
         SDL_Libretro_SetVolume(lr, INI_GetFloat(ini, NULL, "volume", SDL_Libretro_GetVolume(lr)));
     if (INI_HasValue(ini, NULL, "username"))
         SDL_Libretro_SetUsername(lr, INI_GetString(ini, NULL, "username", SDL_Libretro_GetUsername(lr)));
-    if (SDL_Libretro_GetConfigInt(ini, "audiolatency", 0, SDL_MAX_UINT32, &number))
-        SDL_Libretro_SetAudioLatency(lr, (unsigned)number);
-    if (SDL_Libretro_GetConfigInt(ini, "fitmode", SDL_LIBRETRO_FIT_FIRST, SDL_LIBRETRO_FIT_COUNT - 1, &number))
-        SDL_Libretro_SetFitMode(lr, (SDL_LibretroFitMode)number);
-    if (SDL_Libretro_GetConfigInt(ini, "scalemode", SDL_MIN_SINT32, SDL_MAX_SINT32, &number)) {
-        // The setter knows which scale modes this SDL has.
-        if (!SDL_Libretro_SetScaleMode(lr, (SDL_ScaleMode)number)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Ignoring config 'scalemode = %s': not a scale mode", INI_GetString(ini, NULL, "scalemode", ""));
-        }
-    }
+    if (INI_HasValue(ini, NULL, "audiolatency"))
+        SDL_Libretro_SetAudioLatency(lr, INI_GetUint32(ini, NULL, "audiolatency", SDL_Libretro_GetAudioLatency(lr)));
+    if (INI_HasValue(ini, NULL, "fitmode"))
+        SDL_Libretro_SetFitMode(lr, (SDL_LibretroFitMode)INI_GetUint32(ini, NULL, "fitmode", (Uint32)SDL_Libretro_GetFitMode(lr)));
+    if (INI_HasValue(ini, NULL, "scalemode"))
+        SDL_Libretro_SetScaleMode(lr, (SDL_ScaleMode)INI_GetUint32(ini, NULL, "scalemode", (Uint32)SDL_Libretro_GetScaleMode(lr)));
     if (INI_HasValue(ini, NULL, "savedirectory"))
         SDL_Libretro_SetSaveDirectory(lr, INI_GetString(ini, NULL, "savedirectory", SDL_Libretro_GetSaveDirectory(lr)));
     if (INI_HasValue(ini, NULL, "systemdirectory"))
@@ -131,16 +109,16 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
             lr->rewindCaptureInterval = captureInterval;
         }
     }
-    // The limit has to fit in a size_t, which is narrower than the saved number on 32-bit.
-    Sint64 maxBytes = (Sint64)SDL_min((Uint64)SDL_SIZE_MAX, (Uint64)SDL_MAX_SINT64);
-    if (SDL_Libretro_GetConfigInt(ini, "rewindmemorylimit", 0, maxBytes, &number))
-        SDL_Libretro_SetRewindMemoryLimit(lr, (size_t)number);
+    // -1 marks a value that isn't a number. The limit also has to fit in a size_t, which is narrower on 32-bit.
+    Sint64 rewindLimit = INI_GetInt(ini, NULL, "rewindmemorylimit", -1);
+    if (rewindLimit >= 0 && (Uint64)rewindLimit <= SDL_SIZE_MAX)
+        SDL_Libretro_SetRewindMemoryLimit(lr, (size_t)rewindLimit);
     if (INI_HasValue(ini, NULL, "sramautosaveinterval")) {
         Sint64 seconds = INI_GetInt(ini, NULL, "sramautosaveinterval", (Sint64)SDL_Libretro_GetSRAMAutoSaveInterval(lr));
         SDL_Libretro_SetSRAMAutoSaveInterval(lr, (seconds > 0 && seconds <= SDL_MAX_UINT32) ? (unsigned)seconds : 0);
     }
-    if (SDL_Libretro_GetConfigInt(ini, "mouseport", 0, SDL_LIBRETRO_MAX_USERS - 1, &number))
-        SDL_Libretro_SetMousePort(lr, (unsigned)number);
+    if (INI_HasValue(ini, NULL, "mouseport"))
+        SDL_Libretro_SetMousePort(lr, INI_GetUint32(ini, NULL, "mouseport", SDL_Libretro_GetMousePort(lr)));
     if (INI_HasValue(ini, NULL, "language")) {
         // -1 (or anything out of range) detects it from the system locale.
         Sint64 language = INI_GetInt(ini, NULL, "language", (Sint64)lr->language);
@@ -153,14 +131,9 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
     // button is saved with an empty value, which isn't the same as a missing
     // key: that one keeps the current binding.
     for (int button = 0; button < SDL_LIBRETRO_MAX_JOYPAD_BUTTONS; button++) {
-        if (!INI_HasKey(ini, "keyboard", SDL_Libretro_JoypadButtonNames[button])) {
-            continue;
-        }
-        const char* name = INI_GetString(ini, "keyboard", SDL_Libretro_JoypadButtonNames[button], "");
-        SDL_Scancode scancode = SDL_GetScancodeFromName(name);
-        if (scancode != SDL_SCANCODE_UNKNOWN || name[0] == '\0') {
-            SDL_Libretro_SetKeyboardMapping(lr, button, scancode);
-        }
+        const char* key = SDL_Libretro_JoypadButtonNames[button];
+        bool unbound = INI_HasKey(ini, "keyboard", key) && !INI_HasValue(ini, "keyboard", key);
+        SDL_Libretro_SetKeyboardMapping(lr, button, unbound ? SDL_SCANCODE_UNKNOWN : INI_GetScancode(ini, "keyboard", key, lr->keyboardPlayer1[button]));
     }
 
     // Per-port gamepad bindings ([gamepad1]..[gamepadN]), stored as SDL
@@ -170,18 +143,9 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
         char section[16];
         SDL_snprintf(section, sizeof(section), "gamepad%u", port + 1);
         for (int button = 0; button < SDL_LIBRETRO_MAX_JOYPAD_BUTTONS; button++) {
-            if (!INI_HasKey(ini, section, SDL_Libretro_JoypadButtonNames[button])) {
-                continue;
-            }
-            const char* name = INI_GetString(ini, section, SDL_Libretro_JoypadButtonNames[button], "");
-            if (name[0] == '\0') {
-                SDL_Libretro_SetGamepadMapping(lr, port, button, SDL_GAMEPAD_BUTTON_INVALID);
-                continue;
-            }
-            SDL_GamepadButton pad = SDL_GetGamepadButtonFromString(name);
-            if (pad != SDL_GAMEPAD_BUTTON_INVALID) {
-                SDL_Libretro_SetGamepadMapping(lr, port, button, pad);
-            }
+            const char* key = SDL_Libretro_JoypadButtonNames[button];
+            bool unbound = INI_HasKey(ini, section, key) && !INI_HasValue(ini, section, key);
+            SDL_Libretro_SetGamepadMapping(lr, port, button, unbound ? SDL_GAMEPAD_BUTTON_INVALID : INI_GetGamepadButton(ini, section, key, lr->gamepadButtons[port][button]));
         }
 
         const char* analog = INI_GetString(ini, section, "AnalogToDigital", NULL);
