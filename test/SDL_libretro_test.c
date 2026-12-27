@@ -6182,6 +6182,19 @@ static bool test_MenuWindowTitleIs(SDL_LibretroMenu* menu, const char* title) {
     return found;
 }
 
+/**
+ * Press and let go of a key. Returns whether the menu consumed the release.
+ */
+static bool test_MenuTapKey(SDL_LibretroMenu* menu, SDL_Keycode key) {
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = key;
+    SDL_Libretro_HandleMenuEvent(menu, &event);
+    event.type = SDL_EVENT_KEY_UP;
+    return SDL_Libretro_HandleMenuEvent(menu, &event);
+}
+
 static int SDLCALL test_Menu(void *arg) {
     // NULL safety
     SDLTest_AssertCheck(SDL_Libretro_CreateMenu(NULL) == NULL, "CreateMenu(NULL) returns NULL");
@@ -6645,15 +6658,14 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menu, &event) == true, "A hotkey release is consumed");
         SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 1.0f, "Letting go of Fast Forward restores the speed");
         SDL_Libretro_SetVolume(lr, 0.5f);
-        event.key.key = SDLK_EQUALS;
-        SDL_Libretro_HandleMenuEvent(menu, &event);
+        test_MenuTapKey(menu, SDLK_EQUALS);
         SDLTest_AssertCheck(SDL_fabsf(SDL_Libretro_GetVolume(lr) - 0.6f) < 0.001f, "Volume Up raises the volume on release");
         SDLTest_AssertCheck(menu->volumePercent == 60, "Volume Up keeps the slider in sync, got %d", menu->volumePercent);
 
         // Volume Up while muted unmutes and steps from the restored volume.
         menu->muteChecked = nk_true;
         SDL_Libretro_MenuMuteChanged(menu, NULL);
-        SDL_Libretro_HandleMenuEvent(menu, &event);
+        test_MenuTapKey(menu, SDLK_EQUALS);
         SDLTest_AssertCheck(menu->muteChecked == nk_false && SDL_fabsf(SDL_Libretro_GetVolume(lr) - 0.7f) < 0.001f,
             "Volume Up while muted unmutes, got %f", SDL_Libretro_GetVolume(lr));
         SDLTest_AssertCheck(menu->volumePercent == (int)(SDL_Libretro_GetVolume(lr) * 100.0f + 0.5f),
@@ -6679,6 +6691,16 @@ static int SDLCALL test_Menu(void *arg) {
         event.type = SDL_EVENT_KEY_UP;
         SDL_Libretro_HandleMenuEvent(menu, &event);
 
+        // Turning rewind off while Rewind is held still ends the hold.
+        SDL_Libretro_SetRewindEnabled(lr, true, 8, 1);
+        event.type = SDL_EVENT_KEY_DOWN;
+        SDL_Libretro_HandleMenuEvent(menu, &event);
+        SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) != 1.0f, "Holding Rewind changes the speed");
+        SDL_Libretro_SetRewindEnabled(lr, false, 0, 0);
+        event.type = SDL_EVENT_KEY_UP;
+        SDL_Libretro_HandleMenuEvent(menu, &event);
+        SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 1.0f, "Letting go of Rewind after rewind was disabled restores the speed");
+
         // A held Fast Forward still ends when it's let go in the menu.
         event.type = SDL_EVENT_KEY_DOWN;
         event.key.key = SDLK_SPACE;
@@ -6700,8 +6722,7 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(SDL_Libretro_GetSpeed(lr) == 1.0f, "Disabled hotkeys don't run");
         event.type = SDL_EVENT_KEY_UP;
         SDL_Libretro_HandleMenuEvent(menu, &event);
-        event.key.key = SDLK_F1;
-        SDLTest_AssertCheck(SDL_Libretro_HandleMenuEvent(menu, &event) == true && SDL_Libretro_IsMenuOpen(menu) == true,
+        SDLTest_AssertCheck(test_MenuTapKey(menu, SDLK_F1) == true && SDL_Libretro_IsMenuOpen(menu) == true,
             "The Menu hotkey stays live with hotkeys disabled");
         SDL_Libretro_SetMenuHotkeysEnabled(menu, true);
         SDLTest_AssertCheck(!nk_console_is_disabled(menu->hotkeysKeyboardButton) && !nk_console_is_disabled(menu->hotkeysGamepadButton),
@@ -6778,12 +6799,35 @@ static int SDLCALL test_Menu(void *arg) {
             cvector_size(menu->hotkeysKeyboardButton->children) == (size_t)SDL_LIBRETRO_MENU_HOTKEY_COUNT + 1,
             "The Hot Keys Keyboard page lists a capture per hotkey before Back");
         nk_console_set_active_parent(menu->hotkeysKeyboardButton->children[0]);
-        SDL_zero(event);
-        event.type = SDL_EVENT_KEY_UP;
-        event.key.key = SDLK_F1;
-        SDL_Libretro_HandleMenuEvent(menu, &event);
+        test_MenuTapKey(menu, SDLK_F1);
         SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "The Menu hotkey doesn't close the menu while capturing");
+
+        // A character key is captured while it's still down: letting go of it
+        // doesn't run the hotkey it was just bound to, but the next tap does.
+        SDL_zero(event);
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.key = SDLK_M;
+        SDL_Libretro_HandleMenuEvent(menu, &event);
+        menu->hotkeys[SDL_LIBRETRO_MENU_HOTKEY_MENU].rune = (nk_rune)'m';
+        SDL_Libretro_MenuHotkeyKeyChanged(NULL, &menu->hotkeys[SDL_LIBRETRO_MENU_HOTKEY_MENU]);
         nk_console_set_active_parent(menu->console);
+        event.key.repeat = true;
+        SDL_Libretro_HandleMenuEvent(menu, &event);
+        event.key.repeat = false;
+        event.type = SDL_EVENT_KEY_UP;
+        SDL_Libretro_HandleMenuEvent(menu, &event);
+        SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "Letting go of a just captured key doesn't close the menu");
+
+        // Nor does typing it in a text field.
+        char typed[8] = "";
+        nk_console* typedEdit = nk_console_textedit(menu->console, "Typed", typed, (int)sizeof(typed));
+        nk_console_set_active_parent(typedEdit);
+        test_MenuTapKey(menu, SDLK_M);
+        SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "Typing the Menu hotkey's key doesn't close the menu");
+        nk_console_set_active_parent(menu->console);
+        nk_console_free(typedEdit);
+        test_MenuTapKey(menu, SDLK_M);
+        SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == false, "The newly bound Menu hotkey closes the menu");
         SDL_Libretro_SetMenuOpen(menu, false);
         SDL_Libretro_MenuResetHotkeys(menu);
         SDL_Libretro_MenuSyncHotkeyBinds(menu);
@@ -6858,6 +6902,51 @@ static int SDLCALL test_Menu(void *arg) {
             SDL_Libretro_RenderMenu(menu);
         }
         SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "Menu stays open across frames");
+
+        // The Save State, Load State and Screenshot hotkeys show their result,
+        // failing here until the save directory exists.
+        const char* hotkeyDir = "/tmp/sdl_libretro_test_hotkeys";
+        char oldSaveDir[SDL_LIBRETRO_MAX_PATH];
+        SDL_strlcpy(oldSaveDir, lr->saveDirectory, sizeof(oldSaveDir));
+        SDL_Libretro_SetSaveDirectory(lr, hotkeyDir);
+        SDL_Libretro_SetMenuOpen(menu, false);
+        const struct {
+            SDL_Keycode key;
+            const char* results[2];
+        } hotkeyResults[] = {
+            {SDLK_F2, {"Save State failed", "State saved"}},
+            {SDLK_F4, {"Load State failed", "State loaded"}},
+            {SDLK_F12, {"Screenshot failed", "Screenshot saved"}},
+        };
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 1) {
+                SDL_CreateDirectory(hotkeyDir);
+            }
+            for (size_t i = 0; i < SDL_arraysize(hotkeyResults); i++) {
+                SDL_Libretro_SetMessage(lr, "", 0.0);
+                test_MenuTapKey(menu, hotkeyResults[i].key);
+                const char* shown = SDL_Libretro_GetMessage(lr);
+                SDLTest_AssertCheck(shown != NULL && SDL_strcmp(shown, hotkeyResults[i].results[pass]) == 0,
+                    "The hotkey shows '%s', got '%s'", hotkeyResults[i].results[pass], shown != NULL ? shown : "(none)");
+            }
+        }
+        SDL_Libretro_SetMessage(lr, "", 0.0);
+        char shotPattern[SDL_LIBRETRO_MAX_PATH];
+        SDL_snprintf(shotPattern, sizeof(shotPattern), "%s-*-*.png", lr->core.contentName);
+        int hotkeyFileCount = 0;
+        char** hotkeyFiles = SDL_GlobDirectory(hotkeyDir, shotPattern, 0, &hotkeyFileCount);
+        SDLTest_AssertCheck(hotkeyFileCount == 1, "The screenshot is named after the content and time, got %d", hotkeyFileCount);
+        SDL_free(hotkeyFiles);
+        hotkeyFiles = SDL_GlobDirectory(hotkeyDir, NULL, 0, &hotkeyFileCount);
+        for (int i = 0; i < hotkeyFileCount; i++) {
+            char hotkeyFile[SDL_LIBRETRO_MAX_PATH];
+            SDL_snprintf(hotkeyFile, sizeof(hotkeyFile), "%s/%s", hotkeyDir, hotkeyFiles[i]);
+            SDL_RemovePath(hotkeyFile);
+        }
+        SDL_free(hotkeyFiles);
+        SDL_RemovePath(hotkeyDir);
+        SDL_Libretro_SetSaveDirectory(lr, oldSaveDir);
+        SDL_Libretro_SetMenuOpen(menu, true);
 
         // Adding a second disk brings up the Disks page on the next open, and
         // picking a radio runs the eject/set/insert swap.

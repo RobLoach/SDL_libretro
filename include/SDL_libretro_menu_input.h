@@ -480,8 +480,24 @@ static SDL_LibretroMenuHotkey SDL_Libretro_MenuFindHotkey(const SDL_LibretroMenu
 
 /**
  * @internal
+ * Whether the open menu wants the event for itself rather than as the Menu
+ * hotkey: a Hot Keys prompt is capturing, or a key is typed in a text field.
+ */
+static bool SDL_Libretro_MenuTakesKey(const SDL_LibretroMenu* menu, const SDL_Event* event) {
+    if (!menu->open) {
+        return false;
+    }
+    nk_console_widget_type type = nk_console_active_parent(menu->console)->type;
+    bool isKey = event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP;
+    return type == NK_CONSOLE_INPUT || (type == NK_CONSOLE_TEXTEDIT && isKey);
+}
+
+/**
+ * @internal
  * Run a hotkey on its press or release. Fast Forward, Slow Motion and Rewind
- * set the speed while held; the rest act on release.
+ * set the speed while held; the rest act on release. Save State, Load State
+ * and Screenshot report their result with SDL_Libretro_SetMessage(), as the
+ * menu is closed.
  */
 static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuHotkey hotkey, bool pressed) {
     SDL_Libretro* lr = menu->lr;
@@ -491,7 +507,8 @@ static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuH
         case SDL_LIBRETRO_MENU_HOTKEY_SLOW_MOTION: heldSpeed = 0.5f; break;
         case SDL_LIBRETRO_MENU_HOTKEY_REWIND:
             // Without rewind, a negative speed would clamp to 0 and pause.
-            if (!SDL_Libretro_GetRewindEnabled(lr)) return;
+            // The release still ends a hold if rewind was turned off meanwhile.
+            if (pressed && !SDL_Libretro_GetRewindEnabled(lr)) return;
             heldSpeed = -1.0f;
             break;
         default: break;
@@ -514,23 +531,19 @@ static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuH
         return;
     }
 
-    char savePath[SDL_LIBRETRO_MAX_PATH];
+    const char* message = NULL;
     switch (hotkey) {
         case SDL_LIBRETRO_MENU_HOTKEY_MENU:
             SDL_Libretro_ToggleMenu(menu);
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_SAVE_STATE:
-            if (SDL_Libretro_GetSavePath(lr, ".state", savePath, sizeof(savePath)) > 0) {
-                SDL_Libretro_SaveState(lr, savePath);
-            }
+            message = SDL_Libretro_MenuSaveStateFile(lr) ? "State saved" : "Save State failed";
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_LOAD_STATE:
-            if (SDL_Libretro_GetSaveLoadPath(lr, ".state", savePath, sizeof(savePath)) > 0) {
-                SDL_Libretro_LoadState(lr, savePath);
-            }
+            message = SDL_Libretro_MenuLoadStateFile(lr) ? "State loaded" : "Load State failed";
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_SCREENSHOT:
-            SDL_Libretro_SaveScreenshot(lr, NULL);
+            message = SDL_Libretro_MenuSaveScreenshot(lr) ? "Screenshot saved" : "Screenshot failed";
             break;
         case SDL_LIBRETRO_MENU_HOTKEY_VOLUME_UP:
             SDL_Libretro_MenuStepVolume(menu, 0.1f);
@@ -559,6 +572,9 @@ static void SDL_Libretro_MenuRunHotkey(SDL_LibretroMenu* menu, SDL_LibretroMenuH
         }
         default:
             break;
+    }
+    if (message != NULL) {
+        SDL_Libretro_SetMessage(lr, message, 3.0);
     }
 }
 
