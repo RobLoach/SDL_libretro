@@ -19,7 +19,7 @@ static void SDL_Libretro_MenuCoreChoiceClicked(SDL_LibretroMenu* menu, void* use
 
     // Check what can be checked before unloading anything, so a choice that's
     // bound to fail leaves the running game alone.
-    if (!SDL_Libretro_MenuCoreInstalled(info)) {
+    if (!SDL_GetPathInfo(info->path, NULL)) {
         SDL_Log("Core library not found: %s", info->path);
         nk_console_show_message(menu->console, "Core not found");
         return;
@@ -143,17 +143,10 @@ static void SDL_Libretro_MenuBuildAbout(SDL_LibretroMenu* menu) {
         }
     }
 
-    // The cores in the core directory that can be loaded: a .info file
-    // without its core library beside it doesn't count.
-    unsigned availableCores = 0;
+    // The cores in the core directory.
+    SDL_Libretro_MenuAboutLine(menu, "Available Cores: %u", lr->coreLibraryCount);
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
-        availableCores += SDL_Libretro_MenuCoreInstalled(&lr->coreLibrary[i]) ? 1 : 0;
-    }
-    SDL_Libretro_MenuAboutLine(menu, "Available Cores: %u", availableCores);
-    for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
-        if (SDL_Libretro_MenuCoreInstalled(&lr->coreLibrary[i])) {
-            SDL_Libretro_MenuAboutLine(menu, "  %s", lr->coreLibrary[i].corename);
-        }
+        SDL_Libretro_MenuAboutLine(menu, "  %s", lr->coreLibrary[i].corename);
     }
 
     nk_console_label(menu->aboutButton, "https://github.com/RobLoach/SDL_libretro");

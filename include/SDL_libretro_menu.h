@@ -909,9 +909,9 @@ static void SDL_Libretro_MenuAppendExtensions(char* filter, size_t filterSize, c
 
 /**
  * @internal
- * Build the file filter for the content the installed scanned cores (and the
- * loaded core) can open, plus the archives PhysFS can mount, e.g.
- * ".gb;.GB;.zip;.ZIP". Empty when there's nothing to filter against.
+ * Build the file filter for the content the scanned cores (and the loaded
+ * core) can open, plus the archives PhysFS can mount, e.g. ".gb;.GB;.zip;.ZIP".
+ * Empty when there's nothing to filter against.
  *
  * @return a filter to SDL_free(), or NULL on allocation failure.
  */
@@ -943,11 +943,8 @@ static char* SDL_Libretro_MenuBuildLoadGameFilter(SDL_LibretroMenu* menu) {
         SDL_free(archiveExtensions);
         return NULL;
     }
-    // A core that isn't installed can't open anything.
     for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
-        if (SDL_Libretro_MenuCoreInstalled(&lr->coreLibrary[i])) {
-            SDL_Libretro_MenuAppendExtensions(filter, filterSize, lr->coreLibrary[i].supported_extensions);
-        }
+        SDL_Libretro_MenuAppendExtensions(filter, filterSize, lr->coreLibrary[i].supported_extensions);
     }
     SDL_Libretro_MenuAppendExtensions(filter, filterSize, coreExtensions);
     SDL_Libretro_MenuAppendExtensions(filter, filterSize, archiveExtensions);

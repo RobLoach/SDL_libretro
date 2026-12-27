@@ -66,15 +66,6 @@ static bool SDL_Libretro_MenuLoadGameNow(SDL_LibretroMenu* menu, const char* pat
 
 /**
  * @internal
- * Whether a scanned core can be loaded: its library sits beside its .info
- * file. The core library lists every .info file, with or without one.
- */
-static bool SDL_Libretro_MenuCoreInstalled(const SDL_Libretro_CoreInfo* info) {
-    return SDL_GetPathInfo(info->path, NULL);
-}
-
-/**
- * @internal
  * Whether the loaded core is the given scanned core.
  */
 static bool SDL_Libretro_MenuCoreIsLoaded(SDL_LibretroMenu* menu, const SDL_Libretro_CoreInfo* info) {
@@ -102,9 +93,9 @@ static void SDL_Libretro_MenuShowLoadError(SDL_LibretroMenu* menu, const char* f
 
 /**
  * @internal
- * Fill coreChoices with the installed scanned cores that best fit the path
- * (see SDL_Libretro_FindCoresForContent()). For an archive, that's by the
- * content a load would pick from it.
+ * Fill coreChoices with the scanned cores that best fit the path (see
+ * SDL_Libretro_FindCoresForContent()). For an archive, that's by the content
+ * a load would pick from it.
  *
  * @return The number of candidates collected.
  */
@@ -128,19 +119,7 @@ static int SDL_Libretro_MenuCollectCoreCandidates(SDL_LibretroMenu* menu, const 
         archivePath = path;
     }
 #endif
-    // Keep the installed cores, then only those sharing the best fit left.
-    int found = SDL_Libretro_FindCoresForContent(lr, contentPath, archivePath, menu->coreChoices, NULL);
-    int installed = 0;
-    for (int i = 0; i < found; i++) {
-        if (SDL_Libretro_MenuCoreInstalled(menu->coreChoices[i])) {
-            menu->coreChoices[installed++] = menu->coreChoices[i];
-        }
-    }
-    int best = installed > 0 ? SDL_Libretro_CoreMatchScore(menu->coreChoices[0], contentPath, archivePath) : 0;
-    while (menu->coreChoicesCount < installed &&
-           SDL_Libretro_CoreMatchScore(menu->coreChoices[menu->coreChoicesCount], contentPath, archivePath) == best) {
-        menu->coreChoicesCount++;
-    }
+    SDL_Libretro_FindCoresForContent(lr, contentPath, archivePath, menu->coreChoices, &menu->coreChoicesCount);
     return menu->coreChoicesCount;
 }
 

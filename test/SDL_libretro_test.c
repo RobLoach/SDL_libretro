@@ -261,21 +261,25 @@ static int SDLCALL test_DirectorySetters(void *arg) {
     return TEST_COMPLETED;
 }
 
-/* Writes a minimal .info file into a fake core directory. */
+/* Writes a minimal .info file into a fake core directory, with a stand-in
+   library beside it that can't be loaded, unless there's a library already. */
 static void test_WriteCoreInfo(const char* dir, const char* base, const char* corename, const char* extensions, const char* extra) {
     char path[SDL_LIBRETRO_MAX_PATH];
     char text[512];
     SDL_snprintf(path, sizeof(path), "%s/%s.info", dir, base);
     SDL_snprintf(text, sizeof(text), "corename = \"%s\"\nsupported_extensions = \"%s\"\n%s", corename, extensions, extra ? extra : "");
     SDL_SaveFile(path, text, SDL_strlen(text));
+    SDL_snprintf(path, sizeof(path), "%s/%s%s", dir, base, SDL_LIBRETRO_CORE_EXTENSION);
+    if (!SDL_GetPathInfo(path, NULL)) {
+        SDL_SaveFile(path, "stub", 4);
+    }
 }
 
-/* Writes a stand-in core library beside a .info file, so the core counts as
-   installed. It can't be loaded. */
-static void test_WriteCoreStub(const char* dir, const char* base) {
+/* Removes the library beside a .info file, so the core isn't installed. */
+static void test_RemoveCoreLibrary(const char* dir, const char* base) {
     char path[SDL_LIBRETRO_MAX_PATH];
     SDL_snprintf(path, sizeof(path), "%s/%s%s", dir, base, SDL_LIBRETRO_CORE_EXTENSION);
-    SDL_SaveFile(path, "stub", 4);
+    SDL_RemovePath(path);
 }
 
 /* Counts how often a token appears in a semicolon-separated filter. */
@@ -6969,6 +6973,7 @@ static int SDLCALL test_Menu(void *arg) {
         SDL_CopyFile(TEST_CORE_PATH, aboutCorePath);
         test_WriteCoreInfo(aboutCoreDir, "text", "Text Core", "txt", NULL);
         test_WriteCoreInfo(aboutCoreDir, "missing", "Missing Core", "zzz", NULL);
+        test_RemoveCoreLibrary(aboutCoreDir, "missing");
         SDL_Libretro_SetCoreDirectory(lr, aboutCoreDir);
         SDL_Libretro_MenuBuildAbout(menu);
         SDLTest_AssertCheck(test_MenuHasLabel(menu->aboutButton, "Available Cores: 1", true), "About counts the available cores");
@@ -6982,7 +6987,6 @@ static int SDLCALL test_Menu(void *arg) {
             SDL_snprintf(base, sizeof(base), "long%03d", i);
             SDL_snprintf(name, sizeof(name), "Long Core Name To Fill The Page %03d", i);
             test_WriteCoreInfo(aboutCoreDir, base, name, "txt", NULL);
-            test_WriteCoreStub(aboutCoreDir, base);
         }
         SDL_Libretro_SetCoreDirectory(lr, aboutCoreDir);
         SDL_Libretro_MenuBuildAbout(menu);
@@ -7025,11 +7029,10 @@ static int SDLCALL test_Menu(void *arg) {
             SDL_snprintf(name, sizeof(name), "Core %02d", i);
             SDL_snprintf(extensions, sizeof(extensions), "a%02d|b%02d|c%02d|%s", i, i, i, (i % 2) ? "DUP" : "dup");
             test_WriteCoreInfo(filterCoreDir, base, name, extensions, NULL);
-            test_WriteCoreStub(filterCoreDir, base);
         }
         test_WriteCoreInfo(filterCoreDir, "zzz", "Zzz Last Core", "lastext", NULL);
-        test_WriteCoreStub(filterCoreDir, "zzz");
         test_WriteCoreInfo(filterCoreDir, "ghost", "Ghost Core", "ghostext", NULL);
+        test_RemoveCoreLibrary(filterCoreDir, "ghost");
         SDL_Libretro_SetCoreDirectory(lr, filterCoreDir);
         SDL_Libretro_MenuUpdateLoadGameFilter(menu);
         const char* loadFilter = nk_console_file_get_filter(menu->loadGameButton);
@@ -7342,7 +7345,7 @@ static int SDLCALL test_MenuCorePicker(void *arg) {
         SDL_snprintf(infoPathGhost, sizeof(infoPathGhost), "%s/test_core_ghost.info", coreDir);
         SDL_SaveFile(infoPathGhost, infoGhost, SDL_strlen(infoGhost));
         SDL_Libretro_SetCoreDirectory(lr, coreDir);
-        SDLTest_AssertCheck(lr->coreLibraryCount == 2, "Core scan lists the core that isn't installed, got %u", lr->coreLibraryCount);
+        SDLTest_AssertCheck(lr->coreLibraryCount == 1, "Core scan skips the core that isn't installed, got %u", lr->coreLibraryCount);
         SDLTest_AssertCheck(SDL_Libretro_MenuCollectCoreCandidates(menu, TEST_CONTENT_PATH) == 1 &&
             SDL_strcmp(menu->coreChoices[0]->corename, "Test Core") == 0, "A core that isn't installed is no candidate");
         SDL_Libretro_MenuLoadGame(menu, TEST_CONTENT_PATH);
@@ -7350,21 +7353,16 @@ static int SDLCALL test_MenuCorePicker(void *arg) {
             !SDL_HasEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED),
             "A core that isn't installed doesn't open the picker");
 
-        // Choosing a core whose library has gone keeps the running game.
-        const SDL_Libretro_CoreInfo* ghost = NULL;
-        for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
-            if (SDL_strcmp(lr->coreLibrary[i].corename, "Ghost Core") == 0) {
-                ghost = &lr->coreLibrary[i];
-            }
-        }
-        SDLTest_AssertCheck(ghost != NULL, "The core that isn't installed is in the library");
-        if (ghost != NULL) {
-            SDL_strlcpy(menu->pendingGamePath, TEST_CONTENT_PATH, sizeof(menu->pendingGamePath));
-            SDL_Libretro_MenuCoreChoiceClicked(menu, (void*)ghost);
-            SDLTest_AssertCheck(!SDL_HasEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED) && SDL_Libretro_IsGameReady(lr) == true,
-                "Choosing a core that isn't installed keeps the game running");
-            menu->pendingGamePath[0] = '\0';
-        }
+        // Choosing a core whose library has gone since the scan keeps the
+        // running game.
+        SDL_Libretro_CoreInfo ghost;
+        SDL_zero(ghost);
+        ghost.path = (char*)"/tmp/sdl_libretro_menu_missing/core";
+        SDL_strlcpy(menu->pendingGamePath, TEST_CONTENT_PATH, sizeof(menu->pendingGamePath));
+        SDL_Libretro_MenuCoreChoiceClicked(menu, &ghost);
+        SDLTest_AssertCheck(!SDL_HasEvent(SDL_EVENT_LIBRETRO_CORE_UNLOADED) && SDL_Libretro_IsGameReady(lr) == true,
+            "Choosing a core that isn't installed keeps the game running");
+        menu->pendingGamePath[0] = '\0';
         SDL_RemovePath(infoPathGhost);
         SDL_Libretro_SetCoreDirectory(lr, coreDir);
 
