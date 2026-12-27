@@ -12,9 +12,9 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 | `MIC_DEFAULT_RATE` | The default microphone sample rate (default `44100`) |
 | `REWIND_DEFAULT_MAX_BYTES` | The default rewind memory limit (default 256 MiB) |
 | `ENABLE_REWIND_DELTA` | Enable the XOR delta between rewind frames to reduce memory at the expense of performance |
-| `ENABLE_PHYSFS` | Enable .zip and .7z loading with PhysFS |
+| `ENABLE_PHYSFS` | Enable .zip and .7z loading with PhysFS. Defined for you when linking the `SDL_libretro::SDL_libretro_physfs` CMake target |
 | `PHYSFS_MOUNT_POINT` | The PhysFS mount point archives are mounted at (default `"game"`) |
-| `ENABLE_MENU` | Enable the nuklear_console menu |
+| `ENABLE_MENU` | Enable the nuklear_console menu. Defined for you when linking the `SDL_libretro::SDL_libretro_menu` CMake target |
 | `MENU_TOGGLE_KEY` | The default key of the Menu hotkey, which toggles the menu (default `SDLK_F1`) |
 | `MENU_FONT_HEIGHT` | Base menu font height in pixels (default `13`) |
 | `MENU_WINDOW_TITLE` | The title of the menu's Nuklear window (default `"SDL_libretro"`) |
@@ -29,11 +29,14 @@ Define `NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG` to Load Game with the menu's own f
 
 ## Archive Loading
 
-To load games out of archives, link PhysFS by enabling the `SDL_LIBRETRO_PHYSFS` CMake option, and then let SDL_libretro know it's available with `SDL_LIBRETRO_ENABLE_PHYSFS`.
+To load games out of archives, enable the `SDL_LIBRETRO_PHYSFS` CMake option and link the `SDL_libretro::SDL_libretro_physfs` target. It links PhysFS and defines `SDL_LIBRETRO_ENABLE_PHYSFS`, so there is nothing to define in the source.
+
+```cmake
+target_link_libraries(myapp PRIVATE SDL_libretro::SDL_libretro_physfs)
+```
 
 ```c
 #define SDL_LIBRETRO_IMPLEMENTATION
-#define SDL_LIBRETRO_ENABLE_PHYSFS
 #include "SDL_libretro.h"
 
 // Enables loading games directly from .zip and .7z files.
@@ -44,13 +47,18 @@ Any archive type the bundled PhysFS can mount is loaded this way, which is .zip 
 
 PhysFS is global, and runs from `SDL_Libretro_Create()` to `SDL_Libretro_Destroy()`, which call `SDL_Libretro_PhysFS_Init()` and `SDL_Libretro_PhysFS_Quit()`. An application that uses PhysFS itself shares it, and should be done with it before destroying the context.
 
+The target is only available when SDL_libretro is part of your build through FetchContent or `add_subdirectory()`, not from an installed package; see [Building](building.md#using-sdl_libretro-from-your-cmake-project). When not linking the target, define `SDL_LIBRETRO_ENABLE_PHYSFS` before including the implementation, and provide PhysFS and SDL_PhysFS yourself.
+
 ## Menu
 
-To enable the in-app menu, enable the `SDL_LIBRETRO_MENU` CMake option (linking the `SDL_libretro_menu` target), and let SDL_libretro know it's available with `SDL_LIBRETRO_ENABLE_MENU`.
+To enable the in-app menu, enable the `SDL_LIBRETRO_MENU` CMake option and link the `SDL_libretro::SDL_libretro_menu` target. It adds the Nuklear include paths and defines `SDL_LIBRETRO_ENABLE_MENU`, so there is nothing to define in the source. Like Archive Loading, the target is only available through FetchContent or `add_subdirectory()`; when not linking it, define `SDL_LIBRETRO_ENABLE_MENU` and provide the Nuklear headers yourself.
+
+```cmake
+target_link_libraries(myapp PRIVATE SDL_libretro::SDL_libretro_menu)
+```
 
 ```c
 #define SDL_LIBRETRO_IMPLEMENTATION
-#define SDL_LIBRETRO_ENABLE_MENU
 #include "SDL_libretro.h"
 
 SDL_Libretro_SetRenderer(lr, renderer);

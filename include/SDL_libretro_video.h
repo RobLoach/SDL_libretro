@@ -449,15 +449,13 @@ SDL_LibretroFitMode SDL_Libretro_GetFitMode(const SDL_Libretro* lr) {
  * otherwise. The setting persists across core loads.
  *
  * @param lr the libretro context.
- * @param mode SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR, or SDL_SCALEMODE_PIXELART (SDL >= 3.4).
+ * @param mode SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR, or SDL_SCALEMODE_PIXELART.
  * @returns true on success, false on an invalid context or scale mode.
  */
 bool SDL_Libretro_SetScaleMode(SDL_Libretro* lr, SDL_ScaleMode mode) {
     if (!lr) return false;
     bool valid = (mode == SDL_SCALEMODE_NEAREST || mode == SDL_SCALEMODE_LINEAR);
-#if SDL_VERSION_ATLEAST(3, 4, 0)
     if (mode == SDL_SCALEMODE_PIXELART) valid = true;
-#endif
     if (!valid) {
         return SDL_InvalidParamError("mode");
     }

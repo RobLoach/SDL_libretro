@@ -2,7 +2,8 @@
  * SDL_libretro - zip loading with PhysFS
  *
  * Enabled by defining SDL_LIBRETRO_ENABLE_PHYSFS alongside
- * SDL_LIBRETRO_IMPLEMENTATION; requires the SDL VFS. Without it, the
+ * SDL_LIBRETRO_IMPLEMENTATION, which the SDL_libretro_physfs CMake target
+ * does; requires the SDL VFS. Without it, the
  * SDL_Libretro_PhysFS_* functions are stubs that fail with an error.
  *
  * @file SDL_libretro_physfs.h
