@@ -132,7 +132,12 @@ if(SDL_LIBRETRO_BUILD_EXAMPLES)
         # library already owns the SDL_libretro target name, but the built
         # binary is named SDL_libretro.
         add_executable(SDL_libretro_app example/SDL_libretro.c)
-        set_target_properties(SDL_libretro_app PROPERTIES OUTPUT_NAME SDL_libretro)
+        # The app looks for cores next to its executable. The generator
+        # expression keeps multi-config generators (Visual Studio, Xcode)
+        # from adding a per-config directory, which has no cores in it.
+        set_target_properties(SDL_libretro_app PROPERTIES
+            OUTPUT_NAME SDL_libretro
+            RUNTIME_OUTPUT_DIRECTORY "$<1:${PROJECT_BINARY_DIR}>")
         target_link_libraries(SDL_libretro_app PRIVATE SDL_libretro SDL_libretro_menu)
         if(SDL_LIBRETRO_PHYSFS)
             target_link_libraries(SDL_libretro_app PRIVATE SDL_libretro_physfs)
@@ -140,8 +145,8 @@ if(SDL_LIBRETRO_BUILD_EXAMPLES)
     endif()
 endif()
 
-# Tests
-if(SDL_LIBRETRO_BUILD_TESTS)
+# Tests. They load their fake core as a shared library, which Emscripten lacks.
+if(SDL_LIBRETRO_BUILD_TESTS AND NOT EMSCRIPTEN)
     enable_testing()
     add_subdirectory(test)
 endif()
