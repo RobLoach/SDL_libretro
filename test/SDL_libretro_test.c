@@ -2081,6 +2081,11 @@ static int SDLCALL test_LoadCore(void *arg) {
     char buf[256];
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", buf, sizeof(buf)) > 0, "GetSavePath uses core name before a game loads");
 
+    // The argument may point into the loaded core's own state, which the
+    // unload inside LoadCore clears.
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, lr->core.corePath) == true, "LoadCore reloads from the loaded core's own path");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, TEST_CORE_PATH) == 0, "The reloaded core keeps its path, got '%s'", lr->core.corePath);
+
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath("/tmp/sdl_libretro_test_saves");
     SDL_RemovePath("/tmp/sdl_libretro_test_system");

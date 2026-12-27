@@ -38,11 +38,6 @@ static void SDL_Libretro_ResetPortDevices(SDL_Libretro* lr) {
     } while (0)
 
 /**
- * Builds a libretro context.
- *
- * @see SDL_Libretro_LoadCore()
- */
-/**
  * @internal
  * Reserves the fixed SDL_EVENT_LIBRETRO range with SDL_RegisterEvents(), once
  * per process, so events the application registers afterwards can't collide
@@ -226,6 +221,12 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
         SDL_SetError("[SDL_Libretro] Invalid arguments");
         return false;
     }
+
+    // Copy the argument first: it may point into the loaded core's state (its
+    // name or path), which the unload below clears.
+    char corePath[SDL_LIBRETRO_MAX_PATH];
+    SDL_strlcpy(corePath, core, sizeof(corePath));
+    core = corePath;
 
     // Make sure the old core is unloaded.
     SDL_Libretro_UnloadCore(lr);
