@@ -10,9 +10,9 @@ cmake --build .
 
 To build a release instead, download its `SDL_libretro-<version>.tar.gz`, which includes the git submodules. GitHub's generated "Source code" archives leave them out.
 
-Building requires CMake 3.21 or newer, and SDL 3.4 or newer.
+Building requires CMake 3.21 or newer, and SDL 3.4.14 or newer.
 
-An SDL3 already installed on the system is used when it's found and is at least 3.4 (point `CMAKE_PREFIX_PATH` at it if it's somewhere CMake doesn't look). Otherwise, SDL3 is fetched and built via CMake FetchContent.
+An SDL3 already installed on the system is used when it's found and is at least 3.4.14 (point `CMAKE_PREFIX_PATH` at it if it's somewhere CMake doesn't look). Otherwise, SDL3 is fetched and built via CMake FetchContent.
 
 With `SDL_LIBRETRO_DOWNLOAD_CORES` enabled (the default when SDL_libretro is the top-level project), a few libretro cores are downloaded into the build directory for testing. The Emscripten build of the example app requires it, since it preloads the cores into the web demo:
 
@@ -46,7 +46,7 @@ target_link_libraries(myapp PRIVATE
 
 The examples, tests, core downloads, PhysFS and the menu are all off by default when SDL_libretro isn't the top-level project.
 
-With an installed SDL_libretro (`cmake --install build --prefix <prefix>`), which needs an installed SDL 3.4 or newer alongside it:
+With an installed SDL_libretro (`cmake --install build --prefix <prefix>`), which needs an installed SDL 3.4.14 or newer alongside it:
 
 ```cmake
 find_package(SDL_libretro REQUIRED)

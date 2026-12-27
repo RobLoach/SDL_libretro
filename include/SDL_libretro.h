@@ -39,8 +39,8 @@
 #include <SDL3/SDL.h>
 #include "libretro.h"
 
-#if !SDL_VERSION_ATLEAST(3, 4, 0)
-#error "SDL_libretro requires SDL 3.4.0 or newer"
+#if !SDL_VERSION_ATLEAST(3, 4, 14)
+#error "SDL_libretro requires SDL 3.4.14 or newer"
 #endif
 
 /**

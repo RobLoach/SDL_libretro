@@ -25,10 +25,9 @@ foreach(SDL_LIBRETRO_VENDOR_FILE
     endif()
 endforeach()
 
-# SDL 3.4 is the minimum: the library uses SDL_SavePNG() and
-# SDL_SCALEMODE_PIXELART. Keep the version in step with
+# The minimum SDL version; any newer SDL3 works too. Keep it in step with
 # cmake/SDL_libretroConfig.cmake.in and the check in include/SDL_libretro.h.
-find_package(SDL3 3.4 REQUIRED)
+find_package(SDL3 3.4.14 REQUIRED)
 
 # Development conveniences and the optional components default to on only
 # when SDL_libretro is the top-level project, not when it's added with

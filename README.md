@@ -82,7 +82,7 @@ cmake ..
 cmake --build .
 ```
 
-Requires [SDL](https://github.com/libsdl-org/SDL) 3.4 or newer and [CMake](https://cmake.org/) 3.21 or newer.
+Requires [SDL](https://github.com/libsdl-org/SDL) 3.4.14 or newer and [CMake](https://cmake.org/) 3.21 or newer.
 
 See [Building](docs/building.md) for more, including using SDL_libretro from your own CMake project, and Emscripten.
 
@@ -94,7 +94,7 @@ See [Building](docs/building.md) for more, including using SDL_libretro from you
 
 ## Dependencies
 
-- [SDL3](https://github.com/libsdl-org/SDL) 3.4 or newer (fetched automatically if not installed, or too old)
+- [SDL3](https://github.com/libsdl-org/SDL) 3.4.14 or newer (fetched automatically if not installed, or too old)
 - [libretro.h](https://github.com/libretro/libretro-common) (git submodule)
 - [SDL_ini.h](https://github.com/RobLoach/SDL_ini) (git submodule)
 - [PhysicsFS](https://github.com/icculus/physfs) and [SDL_PhysFS](https://github.com/RobLoach/SDL_PhysFS) (optional)
