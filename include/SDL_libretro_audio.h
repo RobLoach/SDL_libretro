@@ -492,7 +492,7 @@ static void SDL_Libretro_FlushSingleSamples(SDL_Libretro* lr) {
  * @internal
  * The most captured microphone audio kept for the core, in milliseconds.
  *
- * Older audio is discarded when the core reads, so it doesn't get stale
+ * A longer backlog is discarded when the core reads, so it doesn't get stale
  * input after a stretch of not reading (paused, menu open).
  */
 #define SDL_LIBRETRO_MIC_MAX_QUEUED_MS 250
@@ -597,17 +597,11 @@ static int SDL_Libretro_MicRead(retro_microphone_t* microphone, int16_t* samples
     int wanted = (int)(num_samples * sizeof(int16_t));
 
     // The stream keeps filling while the core isn't reading (paused, menu
-    // open). Drop the oldest capture beyond the bound, so the core gets
-    // recent audio instead of working through a stale backlog.
-    int bound = (int)((Uint64)mic->rate * SDL_LIBRETRO_MIC_MAX_QUEUED_MS / 1000) * (int)sizeof(int16_t);
-    if (bound < wanted) bound = wanted;
-    int excess = SDL_GetAudioStreamAvailable(mic->stream) - bound;
-    excess -= excess % (int)sizeof(int16_t); // Keep whole samples.
-    while (excess > 0) {
-        int16_t discard[1024];
-        int got = SDL_GetAudioStreamData(mic->stream, discard, excess > (int)sizeof(discard) ? (int)sizeof(discard) : excess);
-        if (got <= 0) break;
-        excess -= got;
+    // open). Start over from a backlog that size, so the core gets recent
+    // audio rather than working through stale input.
+    int bound = mic->rate * SDL_LIBRETRO_MIC_MAX_QUEUED_MS / 1000 * (int)sizeof(int16_t);
+    if (SDL_GetAudioStreamAvailable(mic->stream) > SDL_max(bound, wanted)) {
+        SDL_ClearAudioStream(mic->stream);
     }
 
     int bytes = SDL_GetAudioStreamData(mic->stream, samples, wanted);
