@@ -362,6 +362,20 @@ static void SDL_Libretro_ResetContentState(SDL_Libretro* lr) {
 
 /**
  * @internal
+ * Clean up after the core rejected a game.
+ *
+ * SDL_Libretro_UnloadGame() does nothing without a loaded game, so what the
+ * core set up while failing is dropped here: a shutdown request, the memory
+ * map it registered, and the content identity.
+ */
+static void SDL_Libretro_ResetFailedLoad(SDL_Libretro* lr) {
+    lr->core.shutdown = false;
+    SDL_Libretro_FreeMemoryMap(lr);
+    SDL_Libretro_ResetContentState(lr);
+}
+
+/**
+ * @internal
  * Populate the content identity from a path.
  *
  * This will fill in the core's path, base name, lower-case ext, directory,
@@ -601,17 +615,6 @@ static bool SDL_Libretro_FinishGameLoad(SDL_Libretro* lr) {
 
 /**
  * @internal
- * Shared tail of SDL_Libretro_LoadGame() and SDL_Libretro_LoadGame_IO().
- *
- * Takes ownership of `fileData` (content bytes already read from an IOStream;
- * NULL to read them from `gamePath` when the core wants a data buffer). The
- * content identity (name, dir, ext) comes from `identityPath` when it's not
- * NULL, otherwise from `gamePath`; `namePath`, when not NULL, overrides just
- * the name, and `archiveFile` marks content inside an archive on disk (see
- * SDL_Libretro_SetContentIdentity()). The core must already be loaded.
- */
-/**
- * @internal
  * Whether the content at `path` exists, as the core would see it.
  */
 static bool SDL_Libretro_ContentExists(const SDL_Libretro* lr, const char* path) {
@@ -622,6 +625,17 @@ static bool SDL_Libretro_ContentExists(const SDL_Libretro* lr, const char* path)
     return SDL_GetPathInfo(path, NULL);
 }
 
+/**
+ * @internal
+ * Shared tail of SDL_Libretro_LoadGame() and SDL_Libretro_LoadGame_IO().
+ *
+ * Takes ownership of `fileData` (content bytes already read from an IOStream;
+ * NULL to read them from `gamePath` when the core wants a data buffer). The
+ * content identity (name, dir, ext) comes from `identityPath` when it's not
+ * NULL, otherwise from `gamePath`; `namePath`, when not NULL, overrides just
+ * the name, and `archiveFile` marks content inside an archive on disk (see
+ * SDL_Libretro_SetContentIdentity()). The core must already be loaded.
+ */
 static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, const char* identityPath, const char* namePath, const char* archiveFile, void* fileData, size_t fileSize) {
     // Check what can be checked before unloading anything, so a request that's
     // bound to fail leaves the running game alone.
@@ -706,7 +720,7 @@ static bool SDL_Libretro_LoadGameCommon(SDL_Libretro* lr, const char* gamePath, 
     }
 
     if (!result) {
-        SDL_Libretro_ResetContentState(lr);
+        SDL_Libretro_ResetFailedLoad(lr);
         SDL_SetError("[SDL_Libretro] Core failed to load the game");
         return false;
     }
@@ -1081,7 +1095,7 @@ bool SDL_Libretro_LoadGameSpecialById(SDL_Libretro* lr, unsigned subsystemId, co
     }
 
     if (!result) {
-        SDL_Libretro_ResetContentState(lr);
+        SDL_Libretro_ResetFailedLoad(lr);
         SDL_SetError("[SDL_Libretro] Core failed to load the special game");
         return false;
     }
