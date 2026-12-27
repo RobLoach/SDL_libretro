@@ -2915,6 +2915,28 @@ static int SDLCALL test_LoadGameIOFullpath(void *arg) {
     SDLTest_AssertCheck(SDL_GetPathInfo(keepPath, &info) == true, "Pre-existing temp file untouched");
     SDL_RemovePath(keepPath);
 
+    // Reloading the same content while it runs reuses the original file name
+    // rather than uniquifying around the running game's own temp file.
+    io = SDL_IOFromConstMem(bytes, sizeof(bytes));
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame_IO(lr, io, "some/dir/test_io_content.vfs", true) == true, "Spilled load with the name free");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempPath, keepPath) == 0, "Temp path is '%s', got '%s'", keepPath, lr->core.contentTempPath);
+    io = SDL_IOFromConstMem(bytes, sizeof(bytes));
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame_IO(lr, io, "some/dir/test_io_content.vfs", true) == true, "Reload of the running spilled content");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempPath, keepPath) == 0, "The reload keeps the original name, got '%s'", lr->core.contentTempPath);
+    SDLTest_AssertCheck(SDL_GetPathInfo(spillPath, &info) == false, "No uniquified file for the reload");
+
+    // A spill that fails leaves the running game alone.
+    char realSaveDir[SDL_LIBRETRO_MAX_PATH];
+    SDL_strlcpy(realSaveDir, lr->saveDirectory, sizeof(realSaveDir));
+    SDL_strlcpy(lr->saveDirectory, TEST_CONTENT_PATH, sizeof(lr->saveDirectory)); // A file, so it can't hold a temp directory.
+    io = SDL_IOFromConstMem(bytes, sizeof(bytes));
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame_IO(lr, io, "some/dir/test_io_content.vfs", true) == false, "A spill that can't be written fails");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == true, "The running game survives a failed spill");
+    SDLTest_AssertCheck(SDL_GetPathInfo(keepPath, NULL) == true, "The running game keeps its temp file");
+    SDL_strlcpy(lr->saveDirectory, realSaveDir, sizeof(lr->saveDirectory));
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_GetPathInfo(keepPath, &info) == false, "Reloaded spill removed on unload");
+
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

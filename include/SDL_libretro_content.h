@@ -934,6 +934,22 @@ bool SDL_Libretro_LoadGame_IO(SDL_Libretro* lr, SDL_IOStream* src, const char* p
         return false;
     }
 
+    // Reloading the running content spills beside its own temp file. Now that
+    // the spill can't fail anymore, unload the game and take over its name, as
+    // cores can name their own files after it.
+    char name[SDL_LIBRETRO_MAX_PATH];
+    char previousPath[SDL_LIBRETRO_MAX_PATH];
+    SDL_strlcpy(previousPath, lr->core.contentTempPath, sizeof(previousPath));
+    if (previousPath[0] != '\0' && SDL_Libretro_GetFileName(name, sizeof(name), path, true) > 0) {
+        const char* previousName = SDL_strrchr(previousPath, '/');
+        if (SDL_strcmp(previousName ? previousName + 1 : previousPath, name) == 0) {
+            SDL_Libretro_UnloadGame(lr);
+            if (!SDL_GetPathInfo(previousPath, NULL) && SDL_RenamePath(tempPath, previousPath)) {
+                SDL_strlcpy(tempPath, previousPath, sizeof(tempPath));
+            }
+        }
+    }
+
     // The temp path is recorded only after the load, so the UnloadGame inside
     // SDL_Libretro_LoadGameCommon() doesn't remove the file it's about to use.
     bool result = SDL_Libretro_LoadGameCommon(lr, tempPath, path, NULL, NULL, NULL, 0);
