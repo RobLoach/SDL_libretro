@@ -771,6 +771,16 @@ static SDL_EnumerationResult SDLCALL SDL_Libretro_SetCoreDirectory_Iterator(void
     char infoPath[SDL_LIBRETRO_MAX_PATH];
     SDL_snprintf(infoPath, sizeof(infoPath), "%s%s", dirname, fname);
 
+    // Build the path for the core, and skip one that isn't installed.
+    char base[SDL_LIBRETRO_MAX_PATH];
+    size_t baseLen = (size_t)(dot - fname);
+    SDL_strlcpy(base, fname, (baseLen < sizeof(base)) ? baseLen + 1 : sizeof(base));
+    char corePath[SDL_LIBRETRO_MAX_PATH];
+    SDL_snprintf(corePath, sizeof(corePath), "%s%s%s", dirname, base, SDL_LIBRETRO_CORE_EXTENSION);
+    if (!SDL_GetPathInfo(corePath, NULL)) {
+        return SDL_ENUM_CONTINUE;
+    }
+
     // Load the .ini file.
     SDL_ini* ini = INI_Load(infoPath);
     if (!ini) {
@@ -806,12 +816,6 @@ static SDL_EnumerationResult SDLCALL SDL_Libretro_SetCoreDirectory_Iterator(void
     entry->supports_no_game = INI_GetBoolean(ini, NULL, "supports_no_game", false);
     entry->block_extract = INI_GetBoolean(ini, NULL, "block_extract", false);
 
-    // Build the path for the core.
-    char base[SDL_LIBRETRO_MAX_PATH];
-    size_t baseLen = (size_t)(dot - fname);
-    SDL_strlcpy(base, fname, (baseLen < sizeof(base)) ? baseLen + 1 : sizeof(base));
-    char corePath[SDL_LIBRETRO_MAX_PATH];
-    SDL_snprintf(corePath, sizeof(corePath), "%s%s%s", dirname, base, SDL_LIBRETRO_CORE_EXTENSION);
     entry->path = SDL_strdup(corePath);
 
     INI_Destroy(ini);
@@ -846,7 +850,8 @@ static int SDLCALL SDL_Libretro_CompareCoreInfo(const void* a, const void* b) {
  *
  * The discovered cores are sorted by case-insensitive core name, then by path,
  * so lookups that take the first match (such as picking a core for a game's
- * extension) behave the same on every machine.
+ * extension) behave the same on every machine. A core's .info file is skipped
+ * when its library isn't beside it.
  *
  * The path is stored even when it can't be scanned, so it can still be shown or saved.
  *
