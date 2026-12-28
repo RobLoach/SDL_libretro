@@ -320,6 +320,7 @@ bool SDL_Libretro_LoadCore(SDL_Libretro* lr, const char* core) {
 
     // Initialize the core
     lr->core.symbols.retro_init();
+    lr->core.defaultRotation = lr->core.rotation;
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Core loaded: %s %s", lr->core.libraryName, lr->core.libraryVersion);
 

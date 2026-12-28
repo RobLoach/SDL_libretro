@@ -356,6 +356,9 @@ static void SDL_Libretro_ResetContentState(SDL_Libretro* lr) {
     // Restart the frame-time clock, so the first tick of new content reports the core's reference.
     lr->core.runloop_frame_time_last = 0;
 
+    // The rotation belongs to the game, unless the core set it before loading one.
+    lr->core.rotation = lr->core.defaultRotation;
+
     // The disk control interface is core-lifetime state (registered from
     // retro_set_environment/retro_init), so it's kept until SDL_Libretro_UnloadCore().
 }

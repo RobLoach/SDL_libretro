@@ -266,6 +266,13 @@ RETRO_API void retro_init(void) {
     memset(framebuffer, 0, sizeof(framebuffer));
     memset(save_ram, 0, sizeof(save_ram));
     memset(state_data, 0, sizeof(state_data));
+
+    // Test hook: a rotation set once, before any game is loaded.
+    const char *init_rotation = getenv("TEST_CORE_INIT_ROTATION");
+    if (init_rotation && environ_cb) {
+        unsigned rotation = (unsigned)atoi(init_rotation);
+        environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &rotation);
+    }
 }
 
 RETRO_API void retro_deinit(void) {}
@@ -440,9 +447,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
     static const struct retro_memory_map mmap = { mmap_desc, 1 };
     if (environ_cb) environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, (void *)&mmap);
 
-    // Content named "fail_shutdown" is rejected after asking to shut down, so
+    // Content named "fail_shutdown" is rejected after asking to rotate and shut down, so
     // tests can check that nothing from a failed load is left behind.
     if (game && game->path && strstr(game->path, "fail_shutdown")) {
+        unsigned rotation = 1;
+        if (environ_cb) environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &rotation);
         if (environ_cb) environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
         game_loaded = false;
         return false;

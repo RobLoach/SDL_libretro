@@ -2787,6 +2787,7 @@ static int SDLCALL test_LoadGameFailure(void *arg) {
     const char* rejected = "/tmp/sdl_libretro_fail_shutdown.txt";
     SDLTest_AssertCheck(SDL_SaveFile(rejected, "REJECT", 6) == true, "Rejected content created");
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, rejected) == false, "The core rejects the content");
+    SDLTest_AssertCheck(SDL_Libretro_GetRotation(lr) == 0, "A rejected load leaves no rotation, got %d", SDL_Libretro_GetRotation(lr));
     SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) == false, "Game not ready after the core rejected it");
     SDLTest_AssertCheck(SDL_Libretro_ShouldQuit(lr) == false, "A shutdown request from the failed load is dropped");
     // Read the field: SDL_Libretro_GetMemoryMapCount() is 0 without a game either way.
@@ -4430,6 +4431,48 @@ static int SDLCALL test_PointerLightgun(void *arg) {
 #endif
 }
 
+#ifdef TEST_CORE_PATH
+// Assert that a screenshot has the same pixels as SDL_Libretro_Render() draws,
+// for a small frame where every pixel is different.
+static void CheckRotatedScreenshot(SDL_Libretro* lr, SDL_Renderer* renderer, int rot) {
+    const char* path = "/tmp/sdl_libretro_shot_rotated.png";
+    uint16_t frame[4 * 6];
+    for (int i = 0; i < 4 * 6; i++) frame[i] = (uint16_t)(i * 2521 + 77);
+    SDL_Libretro_VideoRefresh(frame, 6, 4, 6 * sizeof(uint16_t));
+    lr->core.rotation = rot;
+
+    int w = (rot & 1) ? 4 : 6;
+    int h = (rot & 1) ? 6 : 4;
+    SDL_Texture* target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_TARGET, w, h);
+    SDL_SetRenderTarget(renderer, target);
+    SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_STRETCH);
+    SDLTest_AssertCheck(SDL_Libretro_Render(lr, renderer, NULL), "rot %d renders", rot);
+    SDL_Surface* screen = SDL_RenderReadPixels(renderer, NULL);
+    SDL_SetRenderTarget(renderer, NULL);
+    SDL_DestroyTexture(target);
+    SDL_Libretro_SetFitMode(lr, SDL_LIBRETRO_FIT_ASPECT);
+
+    SDLTest_AssertCheck(SDL_Libretro_SaveScreenshot(lr, path), "rot %d saves a screenshot", rot);
+    SDL_Surface* shot = SDL_LoadPNG(path);
+    SDL_RemovePath(path);
+    SDLTest_AssertCheck(screen && shot && shot->w == w && shot->h == h,
+        "rot %d screenshot is %dx%d, got %dx%d", rot, w, h, shot ? shot->w : 0, shot ? shot->h : 0);
+
+    int different = 0;
+    for (int y = 0; screen && shot && y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            Uint8 a[3] = { 0 }, b[3] = { 0 };
+            SDL_ReadSurfacePixel(screen, x, y, &a[0], &a[1], &a[2], NULL);
+            SDL_ReadSurfacePixel(shot, x, y, &b[0], &b[1], &b[2], NULL);
+            different += SDL_memcmp(a, b, sizeof(a)) != 0;
+        }
+    }
+    SDLTest_AssertCheck(different == 0, "rot %d screenshot matches the screen, %d pixels differ", rot, different);
+    SDL_DestroySurface(screen);
+    SDL_DestroySurface(shot);
+}
+#endif
+
 static int SDLCALL test_Rotation(void *arg) {
 #ifndef TEST_CORE_PATH
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
@@ -4518,6 +4561,27 @@ static int SDLCALL test_Rotation(void *arg) {
         "SaveScreenshot writes a PNG");
     SDLTest_AssertCheck(SDL_GetPathInfo("/tmp/sdl_libretro_shot.png", NULL) == true, "Screenshot file exists");
     SDL_RemovePath("/tmp/sdl_libretro_shot.png");
+
+    // --- SaveScreenshot turns the frame the way it's rendered ---
+    for (int rot = 0; rot < 4; rot++) {
+        CheckRotatedScreenshot(lr, renderer, rot);
+    }
+
+    // --- A game's rotation ends with the game ---
+    SDL_Libretro_SetPortDevice(lr, 0, 0x1000 + 1);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_Libretro_GetRotation(lr) == 0, "Unloading the game resets its rotation, got %d", SDL_Libretro_GetRotation(lr));
+
+    // One set in retro_init() is kept for every game.
+    SDL_setenv_unsafe("TEST_CORE_INIT_ROTATION", "2", 1);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDL_unsetenv_unsafe("TEST_CORE_INIT_ROTATION");
+    SDL_Libretro_SetPortDevice(lr, 0, RETRO_DEVICE_JOYPAD);
+    SDL_Libretro_LoadGame(lr, NULL);
+    SDLTest_AssertCheck(SDL_Libretro_GetRotation(lr) == 180, "The first game keeps the core's own rotation, got %d", SDL_Libretro_GetRotation(lr));
+    SDL_Libretro_SetPortDevice(lr, 0, 0x1000 + 1);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_Libretro_GetRotation(lr) == 180, "Unloading returns to the core's own rotation, got %d", SDL_Libretro_GetRotation(lr));
 
     SDL_Libretro_Destroy(lr);
     SDL_DestroyRenderer(renderer);
@@ -6758,6 +6822,17 @@ static int SDLCALL test_Menu(void *arg) {
         menu->diskSelected = 1;
         SDL_Libretro_MenuDiskClicked(NULL, menu);
         SDLTest_AssertCheck(SDL_Libretro_GetDiskIndex(lr) == 1, "The menu swap changes the disk index");
+
+        // About shows the rotation in degrees.
+        lr->core.rotation = 1;
+        SDL_Libretro_MenuBuildAbout(menu);
+        bool aboutHasRotation = false;
+        for (size_t i = 0; i < cvector_size(menu->aboutButton->children); i++) {
+            const char* label = menu->aboutButton->children[i]->label;
+            aboutHasRotation |= label != NULL && SDL_strstr(label, "(rotated 90)") != NULL;
+        }
+        SDLTest_AssertCheck(aboutHasRotation, "About shows the rotation in degrees");
+        lr->core.rotation = 0;
 
         // About page with a loaded core: core and content lines appear.
         SDL_Libretro_MenuBuildAbout(menu);
