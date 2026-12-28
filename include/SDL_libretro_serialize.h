@@ -370,7 +370,9 @@ unsigned SDL_Libretro_GetMemoryMapCount(const SDL_Libretro* lr) {
  *
  * Maps a region of the emulated address space onto a host pointer. To translate a guest address that falls in this descriptor to a host pointer:
  *
- *     host = (Uint8*)ptr + offset + ((guest & ~disconnect) - start)
+ *     host = (Uint8*)ptr + offset + compact(guest - start)
+ *
+ * where compact() removes each bit set in `disconnect`, moving the bits above it down by one. When `select` is 0, `disconnect` is not applied. If the result is not below `len`, try the next descriptor. SDL_Libretro_GetMapAddress() does all of this.
  *
  * Any out-parameter may be NULL if not needed. The returned `ptr` and `addrspace` are owned by the context and remain valid until the game is unloaded; do not free them.
  *
@@ -410,7 +412,7 @@ bool SDL_Libretro_GetMemoryMapDescriptor(const SDL_Libretro* lr, unsigned index,
  * cheat finders, and RAM watchers don't have to reimplement the descriptor math.
  *
  * Resolves an address that lies within a descriptor's primary mapped range
- * (`[start, start + len)`, after folding out `disconnect` bits). Mirror/aliased
+ * (offsets below `len`, after removing the `disconnect` bits). Mirror/aliased
  * addresses that rely on a descriptor's `select` mask to wrap back into the
  * region may return NULL rather than a guess; the result is always either a
  * correct pointer or NULL, never a wrong one.
@@ -419,6 +421,9 @@ bool SDL_Libretro_GetMemoryMapDescriptor(const SDL_Libretro* lr, unsigned index,
  * @param address the emulated address to resolve.
  * @param regionRemaining if non-NULL, receives the number of contiguous bytes
  *        from `address` to the end of the matched region (0 when unmatched).
+ *        If the descriptor has `disconnect` bits, the count stops where the
+ *        next emulated address may not be the next host byte (each 32 KiB bank
+ *        of a SNES LoROM, for example), so resolve that address separately.
  * @returns a host pointer into the core's live memory, or NULL if no descriptor
  *          maps the address (or no core/game/map is present). Do not free it.
  * @see SDL_Libretro_GetMemoryMapDescriptor()
@@ -440,13 +445,33 @@ void* SDL_Libretro_GetMapAddress(const SDL_Libretro* lr, size_t address, size_t*
             continue;
         }
 
-        // Fold out disconnected bits, then offset into the host buffer.
-        size_t masked = address & ~d->disconnect;
-        if (masked < d->start) continue;
-        size_t within = masked - d->start;
+        if (address < d->start) continue;
+        size_t relative = address - d->start;
+
+        // Remove each disconnected bit; the bits above it move down. Without a
+        // select mask, start and len alone describe the mapping.
+        size_t disconnect = d->select != 0 ? d->disconnect : 0;
+        size_t within = relative;
+        for (size_t mask = disconnect; mask != 0; mask = (mask & (mask - 1)) >> 1) {
+            size_t below = (mask - 1) & ~mask;
+            within = (within & below) | ((within >> 1) & ~below);
+        }
+
+        // Cores may publish several descriptors with the same select mask, so a
+        // later one can still hold this address.
         if (within >= d->len) continue;
 
-        if (regionRemaining) *regionRemaining = d->len - within;
+        if (regionRemaining) {
+            size_t remaining = d->len - within;
+            if (disconnect != 0) {
+                // Stop before the lowest disconnect or select bit changes.
+                size_t low = disconnect & (~disconnect + 1);
+                remaining = SDL_min(remaining, low - (relative & (low - 1)));
+                low = d->select & (~d->select + 1);
+                remaining = SDL_min(remaining, low - (address & (low - 1)));
+            }
+            *regionRemaining = remaining;
+        }
         return (Uint8*)d->ptr + d->offset + within;
     }
     return NULL;

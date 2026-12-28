@@ -4048,6 +4048,66 @@ static int SDLCALL test_Memory(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetMapAddress(lr, 64, NULL) == NULL, "MapAddress past the region is NULL");
     SDLTest_AssertCheck(SDL_Libretro_GetMapAddress(NULL, 0, NULL) == NULL, "MapAddress(NULL) NULL");
 
+    // Address translation with select and disconnect masks. Swap in maps like
+    // the ones real cores publish; the pointers are never read through.
+    {
+        static Uint8 rom[0x80000], nt[0x800], pal[0x20], oam[0x100];
+        const size_t ppu = (size_t)1 << 31;
+        struct retro_memory_descriptor lorom[] = {
+            { 0, rom, 0, 0x008000, 0x408000, 0x8000, sizeof(rom), NULL },
+            { 0, rom, 0, 0x400000, 0x400000, 0x8000, sizeof(rom), NULL },
+        };
+        // fceumm gives all its PPU regions the same select mask.
+        struct retro_memory_descriptor nes[] = {
+            { 0, nt, 0, ppu | 0x2000, ppu, ppu, sizeof(nt), NULL },
+            { 0, pal, 0, ppu | 0x3000, ppu, ppu, sizeof(pal), NULL },
+            { 0, oam, 0, ppu | 0x4000, ppu, ppu, sizeof(oam), NULL },
+        };
+        struct retro_memory_descriptor plain[] = {
+            { 0, rom, 0x100, 0x10000, 0xFF0000, 0, 0x2000, NULL },
+            { 0, nt, 0, 0x6000, 0, 0x100, sizeof(nt), NULL }, // no select: disconnect is not applied
+        };
+        const struct {
+            struct retro_memory_descriptor* map;
+            unsigned count;
+            size_t address;
+            void* expected;
+            size_t remaining;
+        } cases[] = {
+            { lorom, 2, 0x008000, rom, 0x8000 },
+            { lorom, 2, 0x00FFFF, rom + 0x7FFF, 1 },
+            { lorom, 2, 0x018000, rom + 0x8000, 0x8000 },
+            { lorom, 2, 0x028010, rom + 0x10010, 0x7FF0 },
+            { lorom, 2, 0x0FFFFF, rom + 0x7FFFF, 1 },
+            { lorom, 2, 0x000000, NULL, 0 },
+            { lorom, 2, 0x108000, NULL, 0 },              // mirror past len
+            { lorom, 2, 0x410000, rom + 0x8000, 0x8000 },
+            { lorom, 2, 0x418000, rom + 0x8000, 0x8000 }, // same byte, disconnected bit set
+            { nes, 3, ppu | 0x2000, nt, 0x800 },
+            { nes, 3, ppu | 0x27FF, nt + 0x7FF, 1 },
+            { nes, 3, ppu | 0x2800, NULL, 0 },
+            { nes, 3, ppu | 0x3004, pal + 4, 0x1C },
+            { nes, 3, ppu | 0x4010, oam + 0x10, 0xF0 },
+            { nes, 3, ppu | 0x1000, NULL, 0 },            // below every start
+            { nes, 3, 0x2000, NULL, 0 },
+            { plain, 2, 0x010004, rom + 0x104, 0x1FFC },
+            { plain, 2, 0x012000, NULL, 0 },
+            { plain, 2, 0x006100, nt + 0x100, 0x700 },
+            { plain, 2, 0x006800, NULL, 0 },
+        };
+        struct retro_memory_descriptor* savedMap = lr->core.memoryMapDescriptors;
+        unsigned savedCount = lr->core.memoryMapDescriptorCount;
+        for (size_t i = 0; i < SDL_arraysize(cases); i++) {
+            lr->core.memoryMapDescriptors = cases[i].map;
+            lr->core.memoryMapDescriptorCount = cases[i].count;
+            void* host = SDL_Libretro_GetMapAddress(lr, cases[i].address, &rem);
+            SDLTest_AssertCheck(host == cases[i].expected, "MapAddress case %d (0x%zx) resolves correctly", (int)i, cases[i].address);
+            SDLTest_AssertCheck(rem == cases[i].remaining, "MapAddress case %d remaining 0x%zx, got 0x%zx", (int)i, cases[i].remaining, rem);
+        }
+        lr->core.memoryMapDescriptors = savedMap;
+        lr->core.memoryMapDescriptorCount = savedCount;
+    }
+
     // Unloading the game drops its map: the descriptors point into game memory.
     SDL_Libretro_UnloadGame(lr);
     SDLTest_AssertCheck(lr->core.memoryMapDescriptors == NULL, "UnloadGame frees the memory map");
