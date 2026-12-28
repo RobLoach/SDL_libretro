@@ -38,6 +38,17 @@ static void SDL_Libretro_ReleaseSoftwareFramebuffer(SDL_Libretro* lr) {
 
 /**
  * @internal
+ * Forgets the texture once SDL frees it.
+ *
+ * Destroying a renderer or its window frees the textures made with it, and a new renderer often gets the old one's address, so comparing pointers can't tell.
+ */
+static void SDLCALL SDL_Libretro_OnTextureDestroyed(void* userdata, void* value) {
+    (void)value;
+    ((SDL_Libretro*)userdata)->core.texture = NULL;
+}
+
+/**
+ * @internal
  * Initialize the libretro video system.
  */
 static bool SDL_Libretro_InitVideo(SDL_Libretro* lr) {
@@ -60,6 +71,7 @@ static bool SDL_Libretro_InitVideo(SDL_Libretro* lr) {
         return false;
     }
     lr->core.videoReinitPending = false;
+    SDL_SetPointerPropertyWithCleanup(SDL_GetTextureProperties(lr->core.texture), "SDL_libretro.context", lr, SDL_Libretro_OnTextureDestroyed, lr);
 
     SDL_SetTextureScaleMode(lr->core.texture, lr->scaleMode);
     return true;
@@ -73,8 +85,11 @@ static void SDL_Libretro_CloseVideo(SDL_Libretro* lr) {
     if (!lr) return;
 
     SDL_Libretro_ReleaseSoftwareFramebuffer(lr);
-    if (lr->core.texture) {
-        SDL_DestroyTexture(lr->core.texture);
+    SDL_Texture* texture = lr->core.texture;
+    if (texture) {
+        // Runs the cleanup now, as the texture outlives the context if the application holds a reference to it.
+        SDL_ClearProperty(SDL_GetTextureProperties(texture), "SDL_libretro.context");
+        SDL_DestroyTexture(texture);
         lr->core.texture = NULL;
     }
 }
@@ -148,6 +163,8 @@ static void SDL_Libretro_VideoRefresh(const void* data, unsigned width, unsigned
  * Set the renderer the libretro context draws into.
  *
  * If a game is already loaded, setting the renderer builds the video texture immediately.
+ * Call this again after destroying and recreating the renderer; the picture
+ * returns with the core's next frame.
  *
  * @param lr the libretro context.
  * @param renderer the renderer to draw into; must not be NULL.
@@ -339,8 +356,8 @@ static void SDL_Libretro_FitRect(const SDL_Libretro* lr, SDL_FRect* rect, bool r
 bool SDL_Libretro_Render(SDL_Libretro* lr, SDL_Renderer* renderer, const SDL_FRect* dstRect) {
     if (!lr || !renderer) return false;
 
-    // Adopt the renderer if it changed or isn't initialized.
-    if (renderer != lr->renderer && !SDL_Libretro_SetRenderer(lr, renderer)) return false;
+    // Adopt the renderer if it changed, was recreated, or isn't initialized.
+    if ((renderer != lr->renderer || !lr->core.texture) && !SDL_Libretro_SetRenderer(lr, renderer)) return false;
 
     // Requires a texture to render.
     if (!lr->core.texture) return false;

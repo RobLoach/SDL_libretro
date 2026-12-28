@@ -4881,7 +4881,30 @@ static int SDLCALL test_SetRenderer(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) != NULL, "Texture rebuilt on r2");
     SDLTest_AssertCheck(SDL_Libretro_Render(lr, r2, NULL) == true, "Render works on the swapped renderer");
 
+    // Destroying the renderer frees the texture. The new renderer often gets the same address, and must still get a new texture.
+    SDL_DestroyRenderer(r2);
+    SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) == NULL, "Texture forgotten with its renderer");
+    r2 = SDL_CreateRenderer(w2, NULL);
+    SDL_Texture* other = SDL_CreateTexture(r2, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, 16, 16);
+    SDLTest_AssertCheck(SDL_Libretro_SetRenderer(lr, r2) == true, "SetRenderer with a recreated renderer succeeds");
+    SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) != NULL && SDL_Libretro_GetTexture(lr) != other, "Texture rebuilt on the recreated renderer");
+    SDLTest_AssertCheck(SDL_GetRendererFromTexture(other) == r2, "The application's own texture is left alone");
+    SDLTest_AssertCheck(SDL_Libretro_Render(lr, r2, NULL) == true, "Render works on the recreated renderer");
+
+    // Render alone picks up a recreated renderer too, also when its window went first.
+    SDL_DestroyWindow(w2);
+    SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) == NULL, "Texture forgotten with its window");
+    SDL_DestroyRenderer(r2);
+    w2 = SDL_CreateWindow("test2", 320, 240, SDL_WINDOW_HIDDEN);
+    r2 = SDL_CreateRenderer(w2, NULL);
+    SDLTest_AssertCheck(SDL_Libretro_Render(lr, r2, NULL) == true, "Render adopts a recreated renderer");
+
+    // A texture the application still references must not reach back into the destroyed context.
+    SDL_Texture* held = SDL_Libretro_GetTexture(lr);
+    if (held) held->refcount++;
+
     SDL_Libretro_Destroy(lr);
+    SDL_DestroyTexture(held);
     SDL_DestroyRenderer(r1);
     SDL_DestroyWindow(w1);
     SDL_DestroyRenderer(r2);
