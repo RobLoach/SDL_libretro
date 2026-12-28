@@ -111,6 +111,10 @@ static void SDL_Libretro_VideoRefresh(const void* data, unsigned width, unsigned
         }
         if (!SDL_Libretro_InitVideo(lr)) return;
     }
+    else if (lr->core.videoReinitPending) {
+        // The pixel format changed, so this frame doesn't match the old texture.
+        if (!SDL_Libretro_InitVideo(lr)) return;
+    }
 
     // Make sure the texture is workable.
     if (!lr->core.texture) return;
