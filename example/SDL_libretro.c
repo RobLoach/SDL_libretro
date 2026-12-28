@@ -178,6 +178,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         SDL_Log("Failed to initialize SDL: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
+    // Optional: motion from the device itself, when the gamepad has no sensors.
+    SDL_InitSubSystem(SDL_INIT_SENSOR);
 
     // Create the Window
     SDL_Window* window;

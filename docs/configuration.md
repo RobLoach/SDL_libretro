@@ -27,6 +27,14 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 
 Define `NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG` to Load Game with the menu's own file browser instead of the OS file dialog. Gamepads, and systems where the OS dialog can't open, use the file browser either way.
 
+## Motion Sensors
+
+Cores that use motion read the accelerometer and gyroscope of the gamepad on each port, such as a DualSense or a Switch Pro Controller, which only needs `SDL_INIT_GAMEPAD`. When the gamepad on port 0 has no such sensor, or there is no gamepad, that port uses the device's own, such as a phone's. SDL_libretro doesn't initialize those itself, so add `SDL_INIT_SENSOR` to have them:
+
+```c
+SDL_InitSubSystem(SDL_INIT_SENSOR);
+```
+
 ## Archive Loading
 
 To load games out of archives, enable the `SDL_LIBRETRO_PHYSFS` CMake option and link the `SDL_libretro::SDL_libretro_physfs` target. It links PhysFS and defines `SDL_LIBRETRO_ENABLE_PHYSFS`, so there is nothing to define in the source.

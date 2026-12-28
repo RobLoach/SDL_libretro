@@ -589,6 +589,9 @@ static void SDL_Libretro_AddGamepad(SDL_Libretro* lr, SDL_JoystickID jid) {
             const char* name = SDL_GetGamepadName(gp);
             if (i + 1 > lr->gamepadCount) lr->gamepadCount = i + 1;
             SDL_Log("[SDL_Libretro] Gamepad added: #%u %s", i + 1, name ? name : "");
+            // The core may have enabled the port's sensors before this gamepad came.
+            SDL_Libretro_UpdateSensor(lr, i, 0);
+            SDL_Libretro_UpdateSensor(lr, i, 1);
             break;
         }
     }
@@ -664,6 +667,9 @@ void SDL_Libretro_HandleEvent(SDL_Libretro* lr, const SDL_Event* event) {
                     SDL_Log("[SDL_Libretro] Gamepad removed: #%u %s", i + 1, name ? name : "");
                     SDL_CloseGamepad(lr->gamepads[i]);
                     lr->gamepads[i] = NULL;
+                    // Port 0 goes back to the device's own sensors.
+                    SDL_Libretro_UpdateSensor(lr, i, 0);
+                    SDL_Libretro_UpdateSensor(lr, i, 1);
                     // Recompute the gamepad count as the highest occupied port + 1.
                     lr->gamepadCount = 0;
                     for (unsigned j = 0; j < SDL_LIBRETRO_MAX_USERS; j++) {
@@ -926,6 +932,49 @@ static SDL_Sensor* SDL_Libretro_OpenSensorByType(SDL_SensorType type) {
     return result;
 }
 
+/**
+ * @internal
+ * Turn on a sensor the core asked for: the port's own gamepad when it has one,
+ * otherwise the device's sensor on port 0. A single device can't be every
+ * player at once, so the other ports only get their gamepad's.
+ *
+ * @param index 0 for the accelerometer, 1 for the gyroscope.
+ * @returns true when the core asked for the sensor and there is one to read.
+ */
+static bool SDL_Libretro_UpdateSensor(SDL_Libretro* lr, unsigned port, int index) {
+    SDL_SensorType type = index == 0 ? SDL_SENSOR_ACCEL : SDL_SENSOR_GYRO;
+    bool requested = lr->core.sensorRequested[port][index];
+    bool onGamepad = requested && lr->gamepads[port] &&
+        SDL_GamepadHasSensor(lr->gamepads[port], type) &&
+        SDL_SetGamepadSensorEnabled(lr->gamepads[port], type, true);
+    if (port != 0) return onGamepad;
+
+    if (!requested || onGamepad) {
+        if (lr->core.deviceSensors[index]) {
+            SDL_CloseSensor(lr->core.deviceSensors[index]);
+            lr->core.deviceSensors[index] = NULL;
+        }
+    }
+    else if (!lr->core.deviceSensors[index]) {
+        lr->core.deviceSensors[index] = SDL_Libretro_OpenSensorByType(type);
+    }
+    return onGamepad || lr->core.deviceSensors[index] != NULL;
+}
+
+/**
+ * @internal
+ * Turn off a sensor the core asked for. One it never asked for is left alone,
+ * as the application may be using it.
+ */
+static void SDL_Libretro_DisableSensor(SDL_Libretro* lr, unsigned port, int index) {
+    if (!lr->core.sensorRequested[port][index]) return;
+    lr->core.sensorRequested[port][index] = false;
+    if (lr->gamepads[port]) {
+        SDL_SetGamepadSensorEnabled(lr->gamepads[port], index == 0 ? SDL_SENSOR_ACCEL : SDL_SENSOR_GYRO, false);
+    }
+    SDL_Libretro_UpdateSensor(lr, port, index);
+}
+
 static bool SDL_Libretro_SetSensorState(unsigned port, enum retro_sensor_action action, unsigned rate) {
     SDL_Libretro* lr = SDL_Libretro_active;
     if (!lr || port >= SDL_LIBRETRO_MAX_USERS) return false;
@@ -933,28 +982,17 @@ static bool SDL_Libretro_SetSensorState(unsigned port, enum retro_sensor_action 
 
     switch (action) {
         case RETRO_SENSOR_ACCELEROMETER_ENABLE:
-            if (!lr->core.sensorAccel[port]) {
-                lr->core.sensorAccel[port] = SDL_Libretro_OpenSensorByType(SDL_SENSOR_ACCEL);
-            }
-            return lr->core.sensorAccel[port] != NULL;
+        case RETRO_SENSOR_GYROSCOPE_ENABLE: {
+            // Remembered even when there is no sensor yet, for a gamepad that comes later.
+            int index = action == RETRO_SENSOR_ACCELEROMETER_ENABLE ? 0 : 1;
+            lr->core.sensorRequested[port][index] = true;
+            return SDL_Libretro_UpdateSensor(lr, port, index);
+        }
         case RETRO_SENSOR_ACCELEROMETER_DISABLE:
-            if (lr->core.sensorAccel[port]) {
-                SDL_CloseSensor(lr->core.sensorAccel[port]);
-                lr->core.sensorAccel[port] = NULL;
-            }
-            SDL_memset(lr->core.sensorAccelData[port], 0, sizeof(lr->core.sensorAccelData[port]));
+            SDL_Libretro_DisableSensor(lr, port, 0);
             return true;
-        case RETRO_SENSOR_GYROSCOPE_ENABLE:
-            if (!lr->core.sensorGyro[port]) {
-                lr->core.sensorGyro[port] = SDL_Libretro_OpenSensorByType(SDL_SENSOR_GYRO);
-            }
-            return lr->core.sensorGyro[port] != NULL;
         case RETRO_SENSOR_GYROSCOPE_DISABLE:
-            if (lr->core.sensorGyro[port]) {
-                SDL_CloseSensor(lr->core.sensorGyro[port]);
-                lr->core.sensorGyro[port] = NULL;
-            }
-            SDL_memset(lr->core.sensorGyroData[port], 0, sizeof(lr->core.sensorGyroData[port]));
+            SDL_Libretro_DisableSensor(lr, port, 1);
             return true;
         // SDL3 does not currently support luminance sensors.
         // case RETRO_SENSOR_ILLUMINANCE_ENABLE:
@@ -966,56 +1004,43 @@ static bool SDL_Libretro_SetSensorState(unsigned port, enum retro_sensor_action 
 
 static float SDL_Libretro_GetSensorInput(unsigned port, unsigned id) {
     SDL_Libretro* lr = SDL_Libretro_active;
-    if (!lr || port >= SDL_LIBRETRO_MAX_USERS) return 0.0f;
-
-    // Accelerometer; its ids start the list at 0.
-    if (id <= RETRO_SENSOR_ACCELEROMETER_Z && lr->core.sensorAccel[port]) {
-        float data[3];
-        if (SDL_GetSensorData(lr->core.sensorAccel[port], data, 3)) {
-            lr->core.sensorAccelData[port][0] = data[0] / SDL_STANDARD_GRAVITY;
-            lr->core.sensorAccelData[port][1] = data[1] / SDL_STANDARD_GRAVITY;
-            lr->core.sensorAccelData[port][2] = data[2] / SDL_STANDARD_GRAVITY;
-        }
-        return lr->core.sensorAccelData[port][id - RETRO_SENSOR_ACCELEROMETER_X];
-    }
-
-    // Gyroscope
-    if (id >= RETRO_SENSOR_GYROSCOPE_X && id <= RETRO_SENSOR_GYROSCOPE_Z && lr->core.sensorGyro[port]) {
-        float data[3];
-        if (SDL_GetSensorData(lr->core.sensorGyro[port], data, 3)) {
-            lr->core.sensorGyroData[port][0] = data[0];
-            lr->core.sensorGyroData[port][1] = data[1];
-            lr->core.sensorGyroData[port][2] = data[2];
-        }
-        return lr->core.sensorGyroData[port][id - RETRO_SENSOR_GYROSCOPE_X];
-    }
-
     // Luminance: SDL3 does not currently support luminance sensors.
+    if (!lr || port >= SDL_LIBRETRO_MAX_USERS || id > RETRO_SENSOR_GYROSCOPE_Z) return 0.0f;
 
-    return 0.0f;
+    // The accelerometer's X, Y and Z ids come first, then the gyroscope's.
+    int index = id < RETRO_SENSOR_GYROSCOPE_X ? 0 : 1;
+    unsigned axis = id % 3;
+    if (!lr->core.sensorRequested[port][index]) return 0.0f;
+
+    SDL_SensorType type = index == 0 ? SDL_SENSOR_ACCEL : SDL_SENSOR_GYRO;
+    float data[3];
+    float value;
+    if (port == 0 && lr->core.deviceSensors[index]) {
+        // Only open while port 0's gamepad has no such sensor.
+        if (!SDL_GetSensorData(lr->core.deviceSensors[index], data, 3)) return 0.0f;
+        value = data[axis];
+    }
+    else if (lr->gamepads[port] && SDL_GetGamepadSensorData(lr->gamepads[port], type, data, 3)) {
+        // SDL's gamepad Y points up out of the pad's face and Z at the player,
+        // while libretro's Z is the one out of the face. Cores expect the
+        // signs RetroArch gives them, so match those.
+        const float remapped[3] = { data[0], index == 0 ? data[2] : -data[2], data[1] };
+        value = remapped[axis];
+    }
+    else {
+        return 0.0f;
+    }
+
+    // libretro's accelerometer is in g, SDL's in m/s^2. Both gyroscopes are in rad/s.
+    return index == 0 ? value / SDL_STANDARD_GRAVITY : value;
 }
 
 static void SDL_Libretro_CloseSensors(SDL_Libretro* lr) {
     if (!lr) return;
 
     for (unsigned i = 0; i < SDL_LIBRETRO_MAX_USERS; i++) {
-        // Accelerometer
-        if (lr->core.sensorAccel[i]) {
-            SDL_CloseSensor(lr->core.sensorAccel[i]);
-            lr->core.sensorAccel[i] = NULL;
-        }
-        lr->core.sensorAccelData[i][0] = 0.0f;
-        lr->core.sensorAccelData[i][1] = 0.0f;
-        lr->core.sensorAccelData[i][2] = 0.0f;
-
-        // Gyroscope
-        if (lr->core.sensorGyro[i]) {
-            SDL_CloseSensor(lr->core.sensorGyro[i]);
-            lr->core.sensorGyro[i] = NULL;
-        }
-        lr->core.sensorGyroData[i][0] = 0.0f;
-        lr->core.sensorGyroData[i][1] = 0.0f;
-        lr->core.sensorGyroData[i][2] = 0.0f;
+        SDL_Libretro_DisableSensor(lr, i, 0);
+        SDL_Libretro_DisableSensor(lr, i, 1);
     }
 }
 

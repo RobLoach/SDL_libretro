@@ -878,10 +878,8 @@ typedef struct SDL_LibretroCoreData {
     float rumbleWeak[SDL_LIBRETRO_MAX_USERS];
 
     // Sensors
-    SDL_Sensor* sensorAccel[SDL_LIBRETRO_MAX_USERS];
-    SDL_Sensor* sensorGyro[SDL_LIBRETRO_MAX_USERS];
-    float sensorAccelData[SDL_LIBRETRO_MAX_USERS][3];
-    float sensorGyroData[SDL_LIBRETRO_MAX_USERS][3];
+    bool sensorRequested[SDL_LIBRETRO_MAX_USERS][2]; /**< Whether the core enabled each port's accelerometer (0) and gyroscope (1); kept while no gamepad has them. */
+    SDL_Sensor* deviceSensors[2]; /**< The device's own accelerometer (0) and gyroscope (1), open while port 0 falls back to them. */
 
     // Microphone
     SDL_LibretroMicrophone* microphone;
@@ -1049,6 +1047,7 @@ static SDL_GamepadButton SDL_Libretro_RetroJoypadToGamepadButton(const SDL_Libre
 
 static bool SDL_Libretro_SetSensorState(unsigned port, enum retro_sensor_action action, unsigned rate);
 static float SDL_Libretro_GetSensorInput(unsigned port, unsigned id);
+static bool SDL_Libretro_UpdateSensor(SDL_Libretro* lr, unsigned port, int index);
 static void SDL_Libretro_CloseSensors(SDL_Libretro* lr);
 
 // Microphone
