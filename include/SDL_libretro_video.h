@@ -56,7 +56,7 @@ static bool SDL_Libretro_InitVideo(SDL_Libretro* lr) {
     lr->core.texture = SDL_CreateTexture(lr->renderer, SDL_Libretro_GetTextureFormat(lr->core.pixelFormat), SDL_TEXTUREACCESS_STREAMING, lr->core.width, lr->core.height);
 
     if (!lr->core.texture) {
-        SDL_SetError("[SDL_Libretro] Failed to create texture: %s", SDL_GetError());
+        SDL_Libretro_SetErrorWithCause("[SDL_Libretro] Failed to create texture");
         return false;
     }
     lr->core.videoReinitPending = false;
