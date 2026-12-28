@@ -777,6 +777,7 @@ typedef struct SDL_LibretroCoreData {
     bool needFullpath;
     bool blockExtract; /**< True if the core wants to restrict extracting any archives prior to loading the real content. */
     bool usedVFS; /**< The core requested RETRO_ENVIRONMENT_GET_VFS_INTERFACE. */
+    bool autoSelected; /**< The core was picked for content by SDL_Libretro_LoadCoreForGame(), not loaded by the application. */
     bool supportNoGame;
     unsigned apiVersion;
     enum retro_pixel_format pixelFormat;

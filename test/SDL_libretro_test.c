@@ -460,6 +460,33 @@ static int SDLCALL test_CoreForFolder(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/tetris.gb", "/roms/Nintendo - Game Boy/tetris.zip", cores, &best) == 3 &&
         best == 1 && cores[0] == &lr->coreLibrary[1], "The folder narrows an archive match, best %d", best);
 
+    // An auto-selected core makes way when later content isn't in its valid
+    // extensions (the test core's are "txt|vfs|cue") and another core takes it.
+    const char* gbRom = "/tmp/sdl_libretro_folder_cores/tetris.gb";
+    const char* gbcRom = "/tmp/sdl_libretro_folder_cores/zelda.gbc";
+    SDL_SaveFile(gbRom, "GB", 2);
+    SDL_SaveFile(gbcRom, "GBC", 3);
+    SDL_Libretro_UnloadCore(lr);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbRom) == true, "LoadGame picks a core for .gb");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0 && lr->core.autoSelected, "The .gb core is auto-selected, got '%s'", lr->core.corePath);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbRom) == true, "LoadGame reloads the .gb content");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0, "The library's first choice stays loaded, got '%s'", lr->core.corePath);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, "/tmp/sdl_libretro_folder_cores/missing.gbc") == false, "Missing .gbc content fails");
+    SDLTest_AssertCheck(SDL_Libretro_IsGameReady(lr) && SDL_strcmp(lr->core.corePath, acore) == 0, "Missing content keeps the core and its game");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbcRom) == true, "LoadGame picks a core again for .gbc");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, gcore) == 0, "The .gbc content went to its own core, got '%s'", lr->core.corePath);
+    SDL_IOStream* gbIO = SDL_IOFromConstMem("GBA", 3);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame_IO(lr, gbIO, "metroid.gba", true) == true, "LoadGame_IO picks a core again for .gba");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0, "The .gba stream went to its own core, got '%s'", lr->core.corePath);
+
+    // A core the application loaded is handed whatever it's given.
+    SDLTest_AssertCheck(SDL_Libretro_LoadCore(lr, acore) == true && !lr->core.autoSelected, "Explicit core load");
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, gbcRom) == true, "LoadGame hands .gbc to the explicit core");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, acore) == 0, "The explicit core stays loaded, got '%s'", lr->core.corePath);
+    SDL_Libretro_UnloadCore(lr);
+    SDL_RemovePath(gbRom);
+    SDL_RemovePath(gbcRom);
+
     // Neither matches.
     SDL_ClearError();
     SDLTest_AssertCheck(SDL_Libretro_LoadCoreForGame(lr, "/roms/Sega - Mega Drive - Genesis/sonic.bin", NULL) == NULL, "No core for an unknown extension and folder");
