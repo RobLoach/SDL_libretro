@@ -444,7 +444,10 @@ static bool SDL_Libretro_PhysFS_ExtractArchive(SDL_Libretro* lr, const char* arc
         return false;
     }
     char name[SDL_LIBRETRO_MAX_PATH];
-    if (SDL_Libretro_GetFileName(name, sizeof(name), archivePath, false) == 0) {
+    // "..zip" and "...zip" leave "." and "..", which would have the temp or the
+    // save directory itself removed below.
+    if (SDL_Libretro_GetFileName(name, sizeof(name), archivePath, false) == 0 ||
+        SDL_strcmp(name, ".") == 0 || SDL_strcmp(name, "..") == 0) {
         SDL_strlcpy(name, "content", sizeof(name));
     }
 
@@ -452,7 +455,10 @@ static bool SDL_Libretro_PhysFS_ExtractArchive(SDL_Libretro* lr, const char* arc
     // unload this archive, so it's replaced, and leftovers never pile up.
     // Only a second instance running the same archive out of the same save
     // directory could still be using it, and those already share save files.
-    SDL_snprintf(dir, dirSize, "%s%s/", tempDir, name);
+    // A path cut short could name a parent directory, so it's never removed.
+    if ((size_t)SDL_snprintf(dir, dirSize, "%s%s/", tempDir, name) >= dirSize) {
+        return SDL_SetError("[SDL_Libretro] Path to extract '%s' to is too long", archivePath);
+    }
     SDL_Libretro_RemoveTree(dir);
 
     // Files are streamed out, so a large entry is never held in memory whole.

@@ -3671,6 +3671,58 @@ static int SDLCALL test_PhysFSSpillFallback(void *arg) {
     return TEST_COMPLETED;
 #endif
 }
+
+/* An archive whose name leaves "." or ".." without its extension is extracted
+   inside the temp directory, and never has the saves around it removed. */
+static int SDLCALL test_PhysFSExtractDotNames(void *arg) {
+    (void)arg;
+#if !defined(TEST_CORE_NOVFS_PATH) || !defined(TEST_FULLPATH_ZIP_PATH)
+    SDLTest_AssertCheck(false, "TEST_CORE_NOVFS_PATH or TEST_FULLPATH_ZIP_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    // Everything stays in a scratch directory, as a regression deletes files.
+    char scratch[1024], saveDir[1024], tempDir[1024], saveFile[1024], tempFile[1024], expected[1024];
+    SDL_snprintf(scratch, sizeof(scratch), "%sextract_dot_names_test", SDL_GetBasePath());
+    SDL_snprintf(saveDir, sizeof(saveDir), "%s/saves", scratch);
+    SDL_snprintf(tempDir, sizeof(tempDir), "%s/tmp/", saveDir);
+    SDL_snprintf(saveFile, sizeof(saveFile), "%s/game.srm", saveDir);
+    SDL_snprintf(tempFile, sizeof(tempFile), "%sother.bin", tempDir);
+    SDL_snprintf(expected, sizeof(expected), "%scontent/", tempDir);
+    SDL_Libretro_RemoveTree(scratch);
+
+    static const char* names[] = {"..zip", "...zip", "roms/...zip"};
+    for (size_t i = 0; i < SDL_arraysize(names); i++) {
+        SDL_CreateDirectory(tempDir);
+        SDLTest_AssertCheck(SDL_SaveFile(saveFile, "SAVE", 4) && SDL_SaveFile(tempFile, "TEMP", 4), "Existing files written");
+
+        SDL_Libretro* lr = SDL_Libretro_Create();
+        SDL_Libretro_SetSaveDirectory(lr, saveDir);
+        SDL_Libretro_LoadCore(lr, TEST_CORE_NOVFS_PATH);
+        SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame_IO(lr, SDL_IOFromFile(TEST_FULLPATH_ZIP_PATH, "rb"), names[i], true) == true,
+            "'%s' loads", names[i]);
+        SDLTest_AssertCheck(SDL_strcmp(lr->core.contentTempDir, expected) == 0,
+            "'%s' is extracted to the fallback name, got '%s'", names[i], lr->core.contentTempDir);
+        SDLTest_AssertCheck(SDL_GetPathInfo(saveFile, NULL) && SDL_GetPathInfo(tempFile, NULL), "Loading '%s' keeps the existing files", names[i]);
+
+        SDL_Libretro_UnloadGame(lr);
+        SDLTest_AssertCheck(SDL_GetPathInfo(expected, NULL) == false, "Unloading '%s' removes the extracted files", names[i]);
+        SDLTest_AssertCheck(SDL_GetPathInfo(saveFile, NULL) && SDL_GetPathInfo(tempFile, NULL), "Unloading '%s' keeps the existing files", names[i]);
+
+        // Without room for the name, the path would be the temp directory itself.
+        char dir[1024];
+        SDLTest_AssertCheck(SDL_Libretro_PhysFS_ExtractArchive(lr, "game.zip", dir, SDL_strlen(tempDir) + 1) == false,
+            "Extraction fails when its path doesn't fit");
+        SDLTest_AssertCheck(SDL_GetPathInfo(tempFile, NULL) == true, "A path that doesn't fit removes nothing");
+
+        SDL_Libretro_PhysFS_Quit(lr);
+        SDL_Libretro_Destroy(lr);
+    }
+
+    SDL_Libretro_RemoveTree(scratch);
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_PhysFSBlockExtractLibrary(void *arg) {
 #if !defined(TEST_CORE_PATH)
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
@@ -7265,6 +7317,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_PhysFSNestedDir,   "Content in a zip subdirectory is found"),
     LIBRETRO_TEST_CASE(test_PhysFSLoadSecondZip, "Loading a second zip keeps it mounted"),
     LIBRETRO_TEST_CASE(test_PhysFSSpillFallback, "Full-path cores without VFS get an extracted file"),
+    LIBRETRO_TEST_CASE(test_PhysFSExtractDotNames, "Archives named with only dots don't remove the saves"),
 #endif
     LIBRETRO_TEST_CASE(test_LoadGameNoRenderer, "Load game without a renderer, attach one later"),
     LIBRETRO_TEST_CASE(test_SetRenderer,       "SetRenderer NULL handling and renderer swap rebuild"),
