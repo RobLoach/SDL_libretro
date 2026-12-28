@@ -161,6 +161,10 @@ bool SDL_Libretro_InitConfigFile(SDL_Libretro* lr, const char* file) {
  * The file is "<app>.cfg" inside SDL_GetPrefPath(org, app). Any previously
  * initialized config is discarded without being saved.
  *
+ * Call this after setting your own defaults, which the saved settings
+ * replace, and before SDL_Libretro_CreateMenu(), which reads its saved
+ * settings once.
+ *
  * @param lr the libretro context.
  * @param org the organization name, or NULL/empty for "SDL_libretro".
  * @param app the application name, or NULL/empty for "SDL_libretro".
