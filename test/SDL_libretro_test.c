@@ -443,12 +443,16 @@ static int SDLCALL test_CoreForFolder(void *arg) {
     SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/Nintendo - Game Boy Advance/metroid.bin", "/roms/pack.zip", cores, &best) == 1 &&
         cores[0] == &lr->coreLibrary[0], "A folder inside the archive is matched");
 
-    // A core listing the archive's extension takes it only with block_extract.
+    // A core merely listing the archive's extension is the last resort.
     SDL_CopyFile(TEST_CORE_PATH, zcore);
     test_WriteCoreInfo(dir, "zcore", "Zip", "zip", NULL);
     SDL_Libretro_SetCoreDirectory(lr, dir);
-    SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/zelda.bin", "/roms/zelda.zip", cores, &best) == 0,
-        "The archive's extension needs block_extract");
+    SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/zelda.bin", "/roms/zelda.zip", cores, &best) == 1 &&
+        cores[0] == &lr->coreLibrary[2], "The archive's extension is a fallback");
+    SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/zelda.gbc", "/roms/zelda.zip", cores, &best) == 1 &&
+        cores[0] == &lr->coreLibrary[1], "The inner file's core beats the fallback");
+    SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/zelda.bin", "/roms/Nintendo - Game Boy/zelda.zip", cores, &best) == 1 &&
+        cores[0] == &lr->coreLibrary[1], "The folder's core beats the fallback");
     SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "/roms/zelda.zip", NULL, cores, &best) == 1 &&
         cores[0] == &lr->coreLibrary[2], "An unopened archive is matched by its extension");
     test_WriteCoreInfo(dir, "zcore", "Zip", "zip", "block_extract = \"true\"\n");
@@ -3782,6 +3786,27 @@ static int SDLCALL test_PhysFSBlockExtractLibrary(void *arg) {
     SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, text) == 0, "The core for the content inside was loaded, got '%s'", lr->core.corePath);
     SDLTest_AssertCheck(SDL_strcmp(SDL_Libretro_GetContentExtension(lr), "txt") == 0,
         "Content extension is the file inside the zip, got '%s'", SDL_Libretro_GetContentExtension(lr));
+    SDL_Libretro_UnloadCore(lr);
+
+    // An arcade romset: no core knows the files inside, so FBNeo, with the
+    // values of its real .info file, gets the raw archive.
+    test_WriteCoreInfo(dir, "arcade", "FinalBurn Neo", "zip|7z|cue|ccd", "database = \"FBNeo - Arcade Games\"\n");
+    test_WriteCoreInfo(dir, "text", "Console", "md|bin", "database = \"Sega - Mega Drive - Genesis\"\n");
+    SDL_Libretro_SetCoreDirectory(lr, dir);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_ZIP_PATH) == true, "LoadGame with a romset succeeds");
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, arcade) == 0, "The arcade core was loaded, got '%s'", lr->core.corePath);
+    SDLTest_AssertCheck(SDL_strcmp(lr->core.contentPath, TEST_CONTENT_ZIP_PATH) == 0, "Core received the romset's path, got '%s'", lr->core.contentPath);
+    sram = (const unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &sramSize);
+    SDLTest_AssertCheck(sram && sramSize >= 2 && sram[0] == 'P' && sram[1] == 'K', "Core received the raw romset (PK magic)");
+    SDL_Libretro_UnloadCore(lr);
+
+    // A romset's .bin also fits the console core, unless the folder says arcade.
+    const SDL_Libretro_CoreInfo* cores[3];
+    int best = 0;
+    SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/sf2.bin", "/roms/sf2.zip", cores, &best) == 1 &&
+        SDL_strcmp(cores[0]->path, text) == 0, "The core for the .bin inside wins");
+    SDLTest_AssertCheck(SDL_Libretro_FindCoresForContent(lr, "game/sf2.bin", "/roms/FBNeo - Arcade Games/sf2.zip", cores, &best) == 2 &&
+        best == 1 && SDL_strcmp(cores[0]->path, arcade) == 0, "The arcade folder beats the .bin inside, best %d", best);
 
     SDL_Libretro_PhysFS_Quit(lr);
     SDL_Libretro_Destroy(lr);

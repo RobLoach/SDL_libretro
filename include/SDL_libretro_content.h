@@ -449,34 +449,42 @@ static const char* SDL_Libretro_SetContentIdentity(SDL_Libretro* lr, const char*
 /**
  * @internal
  * Whether a library core takes the archive at `archivePath` unextracted: it
- * lists the archive's extension and sets block_extract.
+ * lists the archive's extension, and either sets block_extract or doesn't
+ * support the content picked from it, at `path`. Arcade cores rarely set
+ * block_extract, but want their romsets whole.
  */
-static bool SDL_Libretro_CoreTakesArchive(const SDL_Libretro_CoreInfo* info, const char* archivePath) {
-    return archivePath && info->block_extract &&
-           SDL_Libretro_ExtensionInList(SDL_Libretro_GetExtension(archivePath), info->supported_extensions);
+static bool SDL_Libretro_CoreTakesArchive(const SDL_Libretro_CoreInfo* info, const char* path, const char* archivePath) {
+    return archivePath && SDL_Libretro_ExtensionInList(SDL_Libretro_GetExtension(archivePath), info->supported_extensions) &&
+           (info->block_extract || !SDL_Libretro_ExtensionInList(SDL_Libretro_GetExtension(path), info->supported_extensions));
 }
 
 /**
  * @internal
- * How well a library core fits the content at `path`: 2 when it supports the
- * extension, plus 1 when its database names a folder the content is in
+ * How well a library core fits the content at `path`: 4 when it supports the
+ * extension, plus 3 when its database names a folder the content is in
  * (No-Intro/Redump naming, like "Nintendo - Game Boy"). For content inside an
  * archive, the archive's folders count too, and so does the archive itself
- * for a core that takes it unextracted.
+ * for a core that takes it unextracted with block_extract.
+ *
+ * A core that merely lists the archive's extension gets 2 instead of 4, as it
+ * would otherwise claim every archive. With the folder that's 5, more than the
+ * extension alone: a romset's .bin files also look like console games.
  */
 static int SDL_Libretro_CoreMatchScore(const SDL_Libretro_CoreInfo* info, const char* path, const char* archivePath) {
     const char* extension = SDL_Libretro_GetExtension(path);
+    bool byArchive = SDL_Libretro_CoreTakesArchive(info, path, archivePath);
     bool byExtension = (extension[0] != '\0' && SDL_Libretro_ExtensionInList(extension, info->supported_extensions)) ||
-                       SDL_Libretro_CoreTakesArchive(info, archivePath);
+                       (byArchive && info->block_extract);
     bool byFolder = SDL_Libretro_FolderInList(path, info->database) || SDL_Libretro_FolderInList(archivePath, info->database);
-    return (byExtension ? 2 : 0) + (byFolder ? 1 : 0);
+    return (byExtension ? 4 : byArchive ? 2 : 0) + (byFolder ? 3 : 0);
 }
 
 /**
  * @internal
  * Fill `dst` with the library cores that fit the content, best first (see
- * SDL_Libretro_CoreMatchScore()). A folder match alone only counts when no
- * core supports the extension. Ties keep core library order.
+ * SDL_Libretro_CoreMatchScore()). A folder match alone, and then listing the
+ * archive's extension alone, only count when nothing fits better. Ties keep
+ * core library order.
  *
  * @param path the content path; for content inside an archive, its path there.
  * @param archivePath the OS path of the archive holding the content, or NULL.
@@ -487,7 +495,7 @@ static int SDL_Libretro_CoreMatchScore(const SDL_Libretro_CoreInfo* info, const 
 static int SDL_Libretro_FindCoresForContent(const SDL_Libretro* lr, const char* path, const char* archivePath, const SDL_Libretro_CoreInfo** dst, int* bestCount) {
     int count = 0;
     if (bestCount) *bestCount = 0;
-    for (int score = 3; score > 0 && !(score == 1 && count > 0); score--) {
+    for (int score = 7; score > 0 && !(score < 4 && count > 0); score--) {
         for (unsigned i = 0; i < lr->coreLibraryCount; i++) {
             if (SDL_Libretro_CoreMatchScore(&lr->coreLibrary[i], path, archivePath) == score) {
                 dst[count++] = &lr->coreLibrary[i];
@@ -504,7 +512,8 @@ static int SDL_Libretro_FindCoresForContent(const SDL_Libretro* lr, const char* 
  * Cores are tried in the order of SDL_Libretro_FindCoresForContent(): those
  * supporting the extension, ones whose database names a folder the content is
  * in (like "Nintendo - Game Boy") first, then the folder alone when no core
- * supports the extension. Ties go by core library order (sorted by core name,
+ * supports the extension, then cores that only list the archive's extension.
+ * Ties go by core library order (sorted by core name,
  * then path; see SDL_Libretro_SetCoreDirectory()), and the first that loads
  * wins.
  *

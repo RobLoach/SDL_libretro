@@ -587,14 +587,14 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
 
     // The core must be loaded to resolve need_fullpath for the picked file.
     // It's picked by the content and the archive; one that takes the archive
-    // unextracted (block_extract) gets the raw archive.
+    // unextracted, like an arcade romset, gets the raw archive.
     if (!SDL_Libretro_IsCoreReady(lr)) {
         const SDL_Libretro_CoreInfo* info = SDL_Libretro_LoadCoreForGame(lr, virtualPath, gamePath);
         if (!info) {
             SDL_Libretro_PhysFS_ClearMount(lr);
             return false;
         }
-        if (SDL_Libretro_CoreTakesArchive(info, gamePath)) {
+        if (SDL_Libretro_CoreTakesArchive(info, virtualPath, gamePath)) {
             if (!data) {
                 SDL_Libretro_PhysFS_ClearMount(lr);
                 return SDL_Libretro_LoadGameFile(lr, gamePath);
@@ -679,8 +679,8 @@ static bool SDL_Libretro_PhysFS_LoadArchive(SDL_Libretro* lr, const char* gamePa
  * Archives are any type PhysFS can mount, such as .zip and .7z. The raw
  * archive is handed over unextracted instead when the loaded core reports
  * block_extract or lists the archive's extension in its valid extensions, or,
- * with no core loaded, when the core picked from the library lists it and
- * sets block_extract in its .info file.
+ * with no core loaded, when the core picked from the library lists it in its
+ * .info file and sets block_extract there or doesn't support the content inside.
  *
  * Any running game is unloaded and any previous archive unmounted first. If
  * that archive still has files open, it can't be unmounted and the load fails.
