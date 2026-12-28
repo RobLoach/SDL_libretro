@@ -766,6 +766,7 @@ typedef struct SDL_LibretroCoreData {
     Uint64 sramSavedNS; /**< When SRAM was last loaded, saved, or checked for the auto-save interval (SDL_GetTicksNS). */
     Uint32 sramSavedCRC; /**< CRC-32 of SRAM as of sramSavedNS, so unchanged SRAM isn't rewritten. */
     bool sramUnloaded; /**< The game's SRAM file, if there is one, wasn't loaded in full, so it's backed up before the first save. */
+    Uint32 rtcSavedCRC; /**< CRC-32 of the core's clock when it was last loaded or saved, so an unchanged one isn't rewritten. */
     unsigned width, height;
     unsigned reportedWidth, reportedHeight; /**< The video size last announced with SDL_EVENT_LIBRETRO_GEOMETRY_CHANGED, so one change isn't reported twice. */
     double fps;
@@ -936,8 +937,8 @@ struct SDL_Libretro {
     SDL_GamepadButton gamepadButtons[SDL_LIBRETRO_MAX_USERS][SDL_LIBRETRO_MAX_JOYPAD_BUTTONS]; /**< SDL button per port and RETRO_DEVICE_ID_JOYPAD_*. @see SDL_Libretro_SetGamepadMapping() */
     SDL_LibretroAnalogToDigital analogToDigital[SDL_LIBRETRO_MAX_USERS]; /**< Which stick, if any, also drives each port's D-Pad. @see SDL_Libretro_SetAnalogToDigital() */
     unsigned mousePort; /**< The only port the mouse, pointer, and lightgun answer on. @see SDL_Libretro_SetMousePort() */
-    bool sramAutoSave; /**< Load SRAM when a game loads, and save it when the game unloads. @see SDL_Libretro_SetSRAMAutoSave() */
-    unsigned sramAutoSaveInterval; /**< Seconds between SRAM auto-saves while the game runs, or 0 for none. @see SDL_Libretro_SetSRAMAutoSaveInterval() */
+    bool sramAutoSave; /**< Load SRAM and the clock when a game loads, and save them when the game unloads. @see SDL_Libretro_SetSRAMAutoSave() */
+    unsigned sramAutoSaveInterval; /**< Seconds between SRAM and clock auto-saves while the game runs, or 0 for none. @see SDL_Libretro_SetSRAMAutoSaveInterval() */
     char coreDirectory[SDL_LIBRETRO_MAX_PATH];
     char saveDirectory[SDL_LIBRETRO_MAX_PATH];
     char systemDirectory[SDL_LIBRETRO_MAX_PATH];
