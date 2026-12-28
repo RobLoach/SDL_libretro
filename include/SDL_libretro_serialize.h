@@ -615,6 +615,11 @@ bool SDL_Libretro_LoadMemory(SDL_Libretro* lr, unsigned memoryType, const char* 
  * saved. Backups that are already there are kept, and the next one goes to
  * ".srm.bak1" through ".srm.bak9"; only that last one is ever replaced.
  *
+ * Cores that keep the cartridge's clock apart from SRAM (RETRO_MEMORY_RTC)
+ * have it loaded from and saved to "<content name>.rtc" at the same times. A
+ * file that isn't the size of the core's clock is ignored, and replaced
+ * without a backup.
+ *
  * @param lr the libretro context.
  * @param enabled true to load and save SRAM automatically.
  *
@@ -643,7 +648,8 @@ bool SDL_Libretro_GetSRAMAutoSave(const SDL_Libretro* lr) {
  * Guards battery saves against a crash or power loss. Only applies while
  * SDL_Libretro_SetSRAMAutoSave() is enabled, and is checked from
  * SDL_Libretro_Update(). SRAM that hasn't changed since it was last loaded or
- * saved isn't rewritten. Disabled (0) by default.
+ * saved isn't rewritten. The core's clock, if it has one, is checked and saved
+ * separately, so a running clock doesn't rewrite SRAM. Disabled (0) by default.
  *
  * @param lr the libretro context.
  * @param seconds the seconds between saves, or 0 to only save when the game unloads.
@@ -707,7 +713,51 @@ static size_t SDL_Libretro_GetSaveLoadPath(const SDL_Libretro* lr, const char* e
 
 /**
  * @internal
- * Load the game's SRAM file, if SRAM auto-save is on and there is one.
+ * Load the game's clock file, if SRAM auto-save is on and there is one.
+ */
+static void SDL_Libretro_AutoLoadRTC(SDL_Libretro* lr) {
+    char path[SDL_LIBRETRO_MAX_PATH];
+    SDL_PathInfo info;
+    size_t size = 0;
+    const void* rtc = SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_RTC, &size);
+    if (!rtc || size == 0) return;
+    if (lr->sramAutoSave && SDL_Libretro_GetSaveLoadPath(lr, ".rtc", path, sizeof(path)) != 0 && SDL_GetPathInfo(path, &info)) {
+        // Part of a clock is a wrong time, so it's all or nothing.
+        if (info.size != (Uint64)size) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Ignoring RTC file %s: expected %zu bytes", path, size);
+        }
+        else if (!SDL_Libretro_LoadMemory(lr, RETRO_MEMORY_RTC, path)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to load RTC: %s", SDL_GetError());
+        }
+    }
+    lr->core.rtcSavedCRC = SDL_crc32(0, rtc, size);
+}
+
+/**
+ * @internal
+ * Save the game's clock file if the clock changed or the file isn't there.
+ *
+ * Some clocks only hold the time they were started, which never changes, so
+ * the first one has to be saved too or the game's clock restarts every time.
+ */
+static void SDL_Libretro_AutoSaveRTC(SDL_Libretro* lr) {
+    char path[SDL_LIBRETRO_MAX_PATH];
+    SDL_PathInfo info;
+    size_t size = 0;
+    const void* rtc = SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_RTC, &size);
+    if (!rtc || size == 0 || SDL_Libretro_GetSavePath(lr, ".rtc", path, sizeof(path)) == 0) return;
+    Uint32 crc = SDL_crc32(0, rtc, size);
+    if (crc == lr->core.rtcSavedCRC && SDL_GetPathInfo(path, &info) && info.size == (Uint64)size) return;
+    if (!SDL_Libretro_SaveMemory(lr, RETRO_MEMORY_RTC, path)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[SDL_Libretro] Failed to save RTC: %s", SDL_GetError());
+        return;
+    }
+    lr->core.rtcSavedCRC = crc;
+}
+
+/**
+ * @internal
+ * Load the game's SRAM and clock files, if SRAM auto-save is on and they exist.
  *
  * An older save loaded from SDL_Libretro_GetSaveLoadPath()'s fallback is
  * never written to, so it needs no backup even when it didn't load in full.
@@ -716,6 +766,7 @@ static void SDL_Libretro_AutoLoadSRAM(SDL_Libretro* lr) {
     char path[SDL_LIBRETRO_MAX_PATH];
     SDL_PathInfo info;
     size_t size = 0;
+    SDL_Libretro_AutoLoadRTC(lr);
     lr->core.sramUnloaded = true;
     if (lr->sramAutoSave && SDL_Libretro_GetSaveLoadPath(lr, ".srm", path, sizeof(path)) != 0) {
         if (!SDL_GetPathInfo(path, &info)) {
@@ -785,10 +836,12 @@ static void SDL_Libretro_AutoSaveSRAM(SDL_Libretro* lr) {
 /**
  * @internal
  * Save the game's SRAM if SRAM auto-save is on and it changed since it was
- * last loaded or saved.
+ * last loaded or saved, and likewise its clock.
  */
 static void SDL_Libretro_FlushSRAM(SDL_Libretro* lr) {
     if (!lr || !lr->sramAutoSave || !lr->core.gameLoaded) return;
+    // On its own, as a running clock changes when SRAM doesn't.
+    SDL_Libretro_AutoSaveRTC(lr);
     if (SDL_Libretro_SRAMChecksum(lr) == lr->core.sramSavedCRC) {
         lr->core.sramSavedNS = SDL_LIBRETRO_GET_TICKS_NS();
         return;

@@ -4089,6 +4089,128 @@ static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
 #endif
 }
 
+/* A core with a clock, and SRAM only when test_rtcSRAMSize isn't 0. */
+static unsigned char test_rtc[8];
+static unsigned char test_rtcSRAM[16];
+static size_t test_rtcSRAMSize = 0;
+static void* RETRO_CALLCONV test_RTCMemoryData(unsigned id) {
+    if (id == RETRO_MEMORY_RTC) return test_rtc;
+    return id == RETRO_MEMORY_SAVE_RAM && test_rtcSRAMSize > 0 ? test_rtcSRAM : NULL;
+}
+static size_t RETRO_CALLCONV test_RTCMemorySize(unsigned id) {
+    if (id == RETRO_MEMORY_RTC) return sizeof(test_rtc);
+    return id == RETRO_MEMORY_SAVE_RAM ? test_rtcSRAMSize : 0;
+}
+static bool test_FileIs(const char* path, const void* expected, size_t expectedSize) {
+    size_t size = 0;
+    void* data = SDL_LoadFile(path, &size);
+    bool same = data && size == expectedSize && SDL_memcmp(data, expected, size) == 0;
+    SDL_free(data);
+    return same;
+}
+
+/* SRAM auto-save keeps the core's clock in a .rtc file of its own. */
+static int SDLCALL test_SRAMAutoSaveRTC(void *arg) {
+    (void)arg;
+#if !defined(TEST_CORE_PATH) || !defined(TEST_CONTENT_PATH)
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    char saveDir[1024], srmPath[1024], rtcPath[1024], bakPath[1024];
+    SDL_snprintf(saveDir, sizeof(saveDir), "%ssram_rtc_test", SDL_GetBasePath());
+    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", saveDir);
+    SDL_snprintf(rtcPath, sizeof(rtcPath), "%s/test_content.rtc", saveDir);
+    SDL_snprintf(bakPath, sizeof(bakPath), "%s.bak", srmPath);
+    SDL_CreateDirectory(saveDir);
+    SDL_RemovePath(srmPath);
+    SDL_RemovePath(rtcPath);
+    SDL_RemovePath(bakPath);
+
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Libretro_SetSaveDirectory(lr, saveDir);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+
+    // The test core has SRAM but no clock.
+    SDL_Libretro_SetSRAMAutoSave(lr, true);
+    SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds");
+    unsigned char* sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, NULL);
+    if (sram) sram[0] ^= 0xFF;
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(SDL_GetPathInfo(srmPath, NULL) && !SDL_GetPathInfo(rtcPath, NULL), "No clock file for a core without a clock");
+    SDL_RemovePath(srmPath);
+
+    lr->core.symbols.retro_get_memory_data = test_RTCMemoryData;
+    lr->core.symbols.retro_get_memory_size = test_RTCMemorySize;
+
+    // Auto-save off leaves the clock alone too.
+    test_rtcSRAMSize = 0;
+    SDL_Libretro_SetSRAMAutoSave(lr, false);
+    SDL_memcpy(test_rtc, "CLOCK-01", 8);
+    SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(rtcPath, NULL), "The clock isn't saved with auto-save off");
+
+    // A clock without SRAM. It's saved the first time even if it never
+    // changed, as it may only hold the time it was started.
+    SDL_Libretro_SetSRAMAutoSave(lr, true);
+    SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(test_FileIs(rtcPath, "CLOCK-01", 8), "The clock is saved to %s", rtcPath);
+    SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "No SRAM file for a game without SRAM");
+    SDL_memset(test_rtc, 0, sizeof(test_rtc));
+    SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
+    SDLTest_AssertCheck(SDL_memcmp(test_rtc, "CLOCK-01", 8) == 0, "Loading the game restores the clock");
+    SDL_Libretro_UnloadGame(lr);
+
+    // A running clock is saved on the interval without rewriting SRAM.
+    test_rtcSRAMSize = sizeof(test_rtcSRAM);
+    SDL_memset(test_rtcSRAM, 'S', sizeof(test_rtcSRAM));
+    test_fakeTicksNS = 1000 * SDL_NS_PER_SECOND;
+    SDL_Libretro_SetSRAMAutoSaveInterval(lr, 30);
+    SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
+    SDL_memcpy(test_rtc, "CLOCK-02", 8);
+    test_fakeTicksNS += 20 * SDL_NS_PER_SECOND;
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(test_FileIs(rtcPath, "CLOCK-01", 8), "The clock isn't saved before the interval passes");
+    test_fakeTicksNS += 15 * SDL_NS_PER_SECOND;
+    SDL_Libretro_Update(lr);
+    SDLTest_AssertCheck(test_FileIs(rtcPath, "CLOCK-02", 8), "The clock is saved once the interval passes");
+    SDLTest_AssertCheck(!SDL_GetPathInfo(srmPath, NULL), "A running clock doesn't save unchanged SRAM");
+    SDL_Libretro_UnloadGame(lr);
+    test_fakeTicksNS = 0;
+
+    // An oversized .srm still isn't touched or backed up for the clock alone.
+    char big[100];
+    SDL_memset(big, 'B', sizeof(big));
+    SDL_SaveFile(srmPath, big, sizeof(big));
+    SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
+    SDL_memcpy(test_rtc, "CLOCK-03", 8);
+    SDL_Libretro_UnloadGame(lr);
+    SDLTest_AssertCheck(test_FileIs(rtcPath, "CLOCK-03", 8), "The clock is saved beside an oversized SRAM file");
+    SDLTest_AssertCheck(test_FileIs(srmPath, big, sizeof(big)) && !SDL_GetPathInfo(bakPath, NULL), "The clock doesn't replace or back up the SRAM file");
+
+    // A clock file of the wrong size is ignored, SRAM still loads, and the
+    // clock is saved over it.
+    const size_t wrongSizes[] = { 0, 3, 20 };
+    for (int i = 0; i < (int)SDL_arraysize(wrongSizes); i++) {
+        SDL_SaveFile(rtcPath, big, wrongSizes[i]);
+        SDL_SaveFile(srmPath, "0123456789ABCDEF", sizeof(test_rtcSRAM));
+        SDL_memcpy(test_rtc, "CLOCK-04", 8);
+        SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame succeeds with a %d byte clock file", (int)wrongSizes[i]);
+        SDLTest_AssertCheck(SDL_memcmp(test_rtc, "CLOCK-04", 8) == 0, "A %d byte clock file isn't loaded", (int)wrongSizes[i]);
+        SDLTest_AssertCheck(SDL_memcmp(test_rtcSRAM, "0123456789ABCDEF", sizeof(test_rtcSRAM)) == 0, "SRAM loads beside it");
+        SDL_Libretro_UnloadGame(lr);
+        SDLTest_AssertCheck(test_FileIs(rtcPath, "CLOCK-04", 8), "The clock replaces a %d byte clock file", (int)wrongSizes[i]);
+    }
+
+    SDL_Libretro_Destroy(lr);
+    SDL_RemovePath(srmPath);
+    SDL_RemovePath(rtcPath);
+    SDL_RemovePath(saveDir);
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_Memory(void *arg) {
 #if !defined(TEST_CORE_PATH)
     SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
@@ -7432,6 +7554,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_RewindBuffer,     "Rewind codec round-trip and capture/step"),
     LIBRETRO_TEST_CASE(test_SRAMAutoSave,     "SRAM auto-save loads and saves with the game"),
     LIBRETRO_TEST_CASE(test_SRAMAutoSaveBackup, "SRAM auto-save backs up a file it didn't load"),
+    LIBRETRO_TEST_CASE(test_SRAMAutoSaveRTC, "SRAM auto-save keeps the core's clock"),
     LIBRETRO_TEST_CASE(test_Memory,           "Memory get/set, save/load, and memory map"),
     LIBRETRO_TEST_CASE(test_PathHelpers,      "Path splitting and core name lookup"),
     LIBRETRO_TEST_CASE(test_SavePath,         "Derived save path and game reload"),

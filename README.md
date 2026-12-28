@@ -10,7 +10,7 @@ A [libretro](https://www.libretro.com/) frontend library for [SDL3](https://libs
 - Audio input and dynamic rate control output
 - Input with gamepad, keyboard, mouse, lightgun, or pointer
 - Rumble, accelerometer, gyroscope
-- Save states and SRAM
+- Save states, SRAM, and real-time clock saves
 - Fast-forward, slow-motion, rewind
 - Disk control for multi-disc games
 - Virtual file system
