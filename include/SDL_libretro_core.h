@@ -73,6 +73,8 @@ static void SDL_Libretro_ReserveEvents(void) {
  * The first call in a process also reserves the SDL_EVENT_LIBRETRO event range.
  * Gamepads that are already connected are opened when SDL_INIT_GAMEPAD has
  * been initialized; later ones come in through SDL_Libretro_HandleEvent().
+ * SDL_INIT_SENSOR is only needed for motion from the device's own sensors, such
+ * as a phone's, which port 0 uses when its gamepad has none.
  *
  * There is one context at a time: libretro callbacks carry no userdata, so
  * they reach the context through a single global. Destroy the context before

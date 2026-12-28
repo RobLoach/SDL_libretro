@@ -810,6 +810,125 @@ static int SDLCALL test_GamepadEvents(void *arg) {
     return TEST_COMPLETED;
 }
 
+/* Attaches a virtual gamepad, with an accelerometer and a gyroscope when
+   sensors is set, and hands its added event to the context. */
+static SDL_JoystickID AddSensorGamepad(SDL_Libretro* lr, bool sensors) {
+    const SDL_VirtualJoystickSensorDesc sensorDescs[] = {
+        { SDL_SENSOR_ACCEL, 250.0f },
+        { SDL_SENSOR_GYRO, 250.0f }
+    };
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.nsensors = sensors ? 2 : 0;
+    desc.sensors = sensorDescs;
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = SDL_EVENT_GAMEPAD_ADDED;
+    ev.gdevice.which = SDL_AttachVirtualJoystick(&desc);
+    SDL_Libretro_HandleEvent(lr, &ev);
+    return ev.gdevice.which;
+}
+
+static void RemoveSensorGamepad(SDL_Libretro* lr, SDL_JoystickID jid) {
+    SDL_DetachVirtualJoystick(jid);
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = SDL_EVENT_GAMEPAD_REMOVED;
+    ev.gdevice.which = jid;
+    SDL_Libretro_HandleEvent(lr, &ev);
+}
+
+static void SendSensorData(SDL_Libretro* lr, unsigned port, SDL_SensorType type, float x, float y, float z) {
+    const float data[3] = { x, y, z };
+    if (!lr->gamepads[port]) return;
+    SDL_SendJoystickVirtualSensorData(SDL_GetGamepadJoystick(lr->gamepads[port]), type, SDL_GetTicksNS(), data, 3);
+    SDL_UpdateJoysticks();
+}
+
+static void CheckSensor(unsigned port, unsigned firstId, float x, float y, float z, const char* what) {
+    float gx = SDL_Libretro_GetSensorInput(port, firstId);
+    float gy = SDL_Libretro_GetSensorInput(port, firstId + 1);
+    float gz = SDL_Libretro_GetSensorInput(port, firstId + 2);
+    SDLTest_AssertCheck(SDL_fabsf(gx - x) < 0.001f && SDL_fabsf(gy - y) < 0.001f && SDL_fabsf(gz - z) < 0.001f,
+        "%s, got %f,%f,%f", what, gx, gy, gz);
+}
+
+/* Each port reads its own gamepad's motion sensors, in libretro's units and
+   axes, and what the core enabled survives a replug but not an unload. */
+static int SDLCALL test_GamepadSensors(void *arg) {
+    (void)arg;
+#ifndef TEST_CORE_PATH
+    SDLTest_AssertCheck(false, "TEST_CORE_PATH not defined");
+    return TEST_COMPLETED;
+#else
+    const float g = SDL_STANDARD_GRAVITY;
+    // Created before the gamepad subsystem is up, so the ports don't depend on
+    // what is plugged into the machine.
+    SDL_Libretro* lr = SDL_Libretro_Create();
+    SDL_Init(SDL_INIT_GAMEPAD);
+    SDL_Libretro_LoadCore(lr, TEST_CORE_PATH);
+    SDL_JoystickID jid0 = AddSensorGamepad(lr, true);
+    SDL_JoystickID jid1 = AddSensorGamepad(lr, true);
+    SDL_JoystickID jid2 = AddSensorGamepad(lr, false);
+
+    SDLTest_AssertCheck(SDL_Libretro_SetSensorState(0, RETRO_SENSOR_ACCELEROMETER_ENABLE, 60), "Port 0 accelerometer enabled");
+    SDLTest_AssertCheck(SDL_Libretro_SetSensorState(0, RETRO_SENSOR_GYROSCOPE_ENABLE, 60), "Port 0 gyroscope enabled");
+    SDLTest_AssertCheck(SDL_Libretro_SetSensorState(1, RETRO_SENSOR_ACCELEROMETER_ENABLE, 60), "Port 1 accelerometer enabled");
+    SDLTest_AssertCheck(!SDL_Libretro_SetSensorState(2, RETRO_SENSOR_ACCELEROMETER_ENABLE, 60), "A gamepad without sensors reports none");
+
+    // Flat on a table SDL's Y holds the gravity, and libretro's Z.
+    SendSensorData(lr, 0, SDL_SENSOR_ACCEL, 0.0f, g, 0.0f);
+    CheckSensor(0, RETRO_SENSOR_ACCELEROMETER_X, 0.0f, 0.0f, 1.0f, "A gamepad at rest is 1 g on Z");
+    SendSensorData(lr, 0, SDL_SENSOR_ACCEL, 1.0f * g, 2.0f * g, 3.0f * g);
+    SendSensorData(lr, 0, SDL_SENSOR_GYRO, 1.0f, 2.0f, 3.0f);
+    SendSensorData(lr, 1, SDL_SENSOR_ACCEL, 4.0f * g, 5.0f * g, 6.0f * g);
+    SendSensorData(lr, 1, SDL_SENSOR_GYRO, 4.0f, 5.0f, 6.0f);
+    CheckSensor(0, RETRO_SENSOR_ACCELEROMETER_X, 1.0f, 3.0f, 2.0f, "Port 0 accelerometer in g");
+    CheckSensor(0, RETRO_SENSOR_GYROSCOPE_X, 1.0f, -3.0f, 2.0f, "Port 0 gyroscope in rad/s");
+    CheckSensor(1, RETRO_SENSOR_ACCELEROMETER_X, 4.0f, 6.0f, 5.0f, "Port 1 reads its own gamepad");
+    CheckSensor(1, RETRO_SENSOR_GYROSCOPE_X, 0.0f, 0.0f, 0.0f, "A gyroscope the core didn't enable reads 0");
+
+    // Disabling one sensor leaves the other on.
+    SDLTest_AssertCheck(SDL_Libretro_SetSensorState(0, RETRO_SENSOR_GYROSCOPE_DISABLE, 60), "Port 0 gyroscope disabled");
+    CheckSensor(0, RETRO_SENSOR_GYROSCOPE_X, 0.0f, 0.0f, 0.0f, "A disabled gyroscope reads 0");
+    SDLTest_AssertCheck(!SDL_GamepadSensorEnabled(lr->gamepads[0], SDL_SENSOR_GYRO), "The gamepad's gyroscope is off");
+    SDLTest_AssertCheck(SDL_GamepadSensorEnabled(lr->gamepads[0], SDL_SENSOR_ACCEL), "The gamepad's accelerometer is still on");
+
+    // A replugged gamepad, and the first one with sensors on a port, pick up
+    // what the core enabled earlier.
+    RemoveSensorGamepad(lr, jid0);
+    CheckSensor(0, RETRO_SENSOR_ACCELEROMETER_X, 0.0f, 0.0f, 0.0f, "An unplugged gamepad reads 0");
+    jid0 = AddSensorGamepad(lr, true);
+    SendSensorData(lr, 0, SDL_SENSOR_ACCEL, g, 0.0f, 0.0f);
+    CheckSensor(0, RETRO_SENSOR_ACCELEROMETER_X, 1.0f, 0.0f, 0.0f, "A replugged gamepad keeps the accelerometer on");
+    SDLTest_AssertCheck(!SDL_GamepadSensorEnabled(lr->gamepads[0], SDL_SENSOR_GYRO), "A replugged gamepad keeps the gyroscope off");
+    RemoveSensorGamepad(lr, jid2);
+    jid2 = AddSensorGamepad(lr, true);
+    SendSensorData(lr, 2, SDL_SENSOR_ACCEL, g, 0.0f, 0.0f);
+    CheckSensor(2, RETRO_SENSOR_ACCELEROMETER_X, 1.0f, 0.0f, 0.0f, "A gamepad that came later has the accelerometer on");
+
+    // The next core starts with every sensor off, but one the application
+    // enabled itself stays on.
+    SDL_SetGamepadSensorEnabled(lr->gamepads[1], SDL_SENSOR_GYRO, true);
+    SDL_Libretro_UnloadCore(lr);
+    SDLTest_AssertCheck(!SDL_GamepadSensorEnabled(lr->gamepads[0], SDL_SENSOR_ACCEL), "Unloading the core turns the sensor off");
+    SDLTest_AssertCheck(SDL_GamepadSensorEnabled(lr->gamepads[1], SDL_SENSOR_GYRO), "The application's sensor stays on");
+    RemoveSensorGamepad(lr, jid0);
+    jid0 = AddSensorGamepad(lr, true);
+    SDLTest_AssertCheck(!SDL_GamepadSensorEnabled(lr->gamepads[0], SDL_SENSOR_ACCEL), "A gamepad added after the unload has its sensor off");
+
+    SDL_Libretro_Destroy(lr);
+    SDL_DetachVirtualJoystick(jid0);
+    SDL_DetachVirtualJoystick(jid1);
+    SDL_DetachVirtualJoystick(jid2);
+    SDL_Quit();
+    return TEST_COMPLETED;
+#endif
+}
+
 static int SDLCALL test_GamepadScan(void *arg) {
     (void)arg;
     SDL_Init(SDL_INIT_GAMEPAD);
@@ -7261,6 +7380,7 @@ static const SDLTest_TestCaseReference *testCases[] = {
     LIBRETRO_TEST_CASE(test_DRCDisable,       "Disabling DRC unwinds the ratio nudge"),
     LIBRETRO_TEST_CASE(test_Input,            "Keyboard mapping, virtual buttons, port device"),
     LIBRETRO_TEST_CASE(test_GamepadEvents,    "Gamepad hotplug events update gamepadCount"),
+    LIBRETRO_TEST_CASE(test_GamepadSensors, "Ports read their own gamepad's motion sensors"),
     LIBRETRO_TEST_CASE(test_GamepadScan, "A new context opens the connected gamepads"),
     LIBRETRO_TEST_CASE(test_Options,          "Core options on empty list"),
     LIBRETRO_TEST_CASE(test_SetVariablesLegacy, "Legacy SET_VARIABLES parsing without truncation"),
