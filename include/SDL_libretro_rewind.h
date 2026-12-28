@@ -571,7 +571,7 @@ static bool SDL_Libretro_RewindStepState(SDL_Libretro* lr) {
  * @internal
  * Step back a single captured frame and re-run the core to emit its output.
  *
- * Decoupled from the negative-speed path so a frontend can offer manual frame-by-frame reverse stepping. Audio is muted and input neutralized during the throwaway re-run that produces the displayed frame.
+ * Decoupled from the negative-speed path so a frontend can offer manual frame-by-frame reverse stepping. Audio is reversed and input neutralized during the re-run that produces the displayed frame.
  *
  * @param lr the libretro context.
  * @returns true if a frame was rewound, false if rewind is unavailable or the buffer is empty.
@@ -585,7 +585,7 @@ static bool SDL_Libretro_RewindStep(SDL_Libretro* lr) {
 
     lr->rewindActive = true;
     lr->core.symbols.retro_run();
-    SDL_Libretro_FlushSingleSamples(lr);
+    SDL_Libretro_FlushRewindAudio(lr);
     lr->rewindActive = false;
     return true;
 }
