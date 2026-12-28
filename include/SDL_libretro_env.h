@@ -429,7 +429,7 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
                 case RETRO_PIXEL_FORMAT_RGB565: {
                     bool changed = (fmt != lr->core.pixelFormat);
                     lr->core.pixelFormat = fmt;
-                    // The texture's format is fixed at creation. The load path builds it from this field, a runtime change (texture already exists) defers a rebuild to the next RunFrame.
+                    // The texture's format is fixed at creation. The load path builds it from this field, a runtime change (texture already exists) defers the rebuild to the next frame copied in or the next Update.
                     if (changed && lr->core.texture) {
                         lr->core.videoReinitPending = true;
                     }
@@ -1271,6 +1271,8 @@ static bool SDL_Libretro_EnvironmentCallback(unsigned cmd, void* data) {
             if (fb->width != lr->core.width || fb->height != lr->core.height) return false;
             // The lock is write-only (discards prior contents), so a core asking to read back can't use it.
             if (fb->access_flags & RETRO_MEMORY_ACCESS_READ) return false;
+            // The texture still has the old pixel format, so its buffer may be too small for the new one.
+            if (lr->core.videoReinitPending) return false;
 
             // Drop any lock still held from an earlier acquire this frame (or a frame that never reached video_cb) before re-locking.
             SDL_Libretro_ReleaseSoftwareFramebuffer(lr);

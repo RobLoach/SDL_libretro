@@ -5276,6 +5276,41 @@ static int SDLCALL test_PixelFormats(void *arg) {
     tex = SDL_Libretro_GetTexture(lr);
     SDLTest_AssertCheck(tex != NULL, "Texture recreated for 0RGB1555");
 
+    // --- A format change while the core holds a software framebuffer ---
+    struct retro_framebuffer fb;
+    SDL_zero(fb);
+    fb.width = 320;
+    fb.height = 240;
+    fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb), "Acquire a 0RGB1555 framebuffer");
+    enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format), "Switch to XRGB8888 mid-frame");
+
+    // The old texture's buffer isn't handed out as the new format.
+    struct retro_framebuffer pendingFb = fb;
+    SDLTest_AssertCheck(!SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &pendingFb), "No framebuffer while the texture has the old format");
+
+    // The buffer acquired before the change is still valid to write and present.
+    SDLTest_AssertCheck(lr->core.softwareFramebufferPixels == fb.data, "Earlier framebuffer stays locked");
+    SDL_memset(fb.data, 0, fb.pitch * fb.height);
+    SDL_Libretro_VideoRefresh(fb.data, 320, 240, fb.pitch);
+    SDLTest_AssertCheck(lr->core.softwareFramebufferPixels == NULL, "Earlier framebuffer presented");
+
+    // A frame from the core's own buffer is shown in the new format.
+    Uint32* frame = (Uint32*)SDL_malloc(320 * 240 * sizeof(Uint32));
+    for (int i = 0; i < 320 * 240; i++) frame[i] = 0x00FF8000;
+    SDL_Libretro_VideoRefresh(frame, 320, 240, 320 * sizeof(Uint32));
+    SDL_free(frame);
+    SDL_Surface* surface = SDL_Libretro_CreateSurface(lr);
+    Uint8 r = 0, g = 0, b = 0;
+    SDLTest_AssertCheck(surface && SDL_ReadSurfacePixel(surface, 319, 239, &r, &g, &b, NULL) && r == 0xFF && g == 0x80 && b == 0x00,
+        "First XRGB8888 frame keeps its colors, got %d,%d,%d", r, g, b);
+    SDL_DestroySurface(surface);
+
+    // The rebuilt texture's framebuffer is available again.
+    SDLTest_AssertCheck(SDL_Libretro_EnvironmentCallback(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb) &&
+        fb.format == RETRO_PIXEL_FORMAT_XRGB8888 && fb.pitch >= 320 * sizeof(Uint32), "Acquire an XRGB8888 framebuffer");
+
     // CloseVideo clears the software framebuffer pointer even when the texture is already gone.
     SDL_Libretro_CloseVideo(lr);
     SDLTest_AssertCheck(SDL_Libretro_GetTexture(lr) == NULL, "Texture destroyed by CloseVideo");
