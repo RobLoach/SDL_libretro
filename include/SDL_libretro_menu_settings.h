@@ -65,28 +65,15 @@ static void SDL_Libretro_MenuBakeFont(SDL_LibretroMenu* menu) {
         nk_font_atlas_clear(menu->atlas);
         menu->atlas = NULL;
     }
-    struct nk_sdl* sdl = (struct nk_sdl*)menu->ctx->userdata.ptr;
     struct nk_font_config fontConfig = nk_font_config(0);
     fontConfig.oversample_h = 1;
     fontConfig.oversample_v = 1;
     fontConfig.pixel_snap = nk_true;
     menu->atlas = nk_sdl_font_stash_begin(menu->ctx);
     struct nk_font* font = nk_font_atlas_add_default(menu->atlas, (float)SDL_LIBRETRO_MENU_FONT_HEIGHT, &fontConfig);
-
-    int atlasWidth = 0, atlasHeight = 0;
-    const void* fontImage = nk_font_atlas_bake(menu->atlas, &atlasWidth, &atlasHeight, NK_FONT_ATLAS_RGBA32);
-    if (fontImage != NULL) {
-        Uint8* texels = (Uint8*)fontImage;
-        for (int i = 3; i < atlasWidth * atlasHeight * 4; i += 4) {
-            texels[i] = texels[i] >= 128 ? 255 : 0;
-        }
-    }
-    nk_sdl_device_upload_atlas(menu->ctx, fontImage, atlasWidth, atlasHeight);
-    nk_font_atlas_end(menu->atlas, nk_handle_ptr(sdl->ogl.font_tex), &sdl->ogl.tex_null);
-    if (sdl->ogl.font_tex != NULL) {
-        SDL_SetTextureScaleMode(sdl->ogl.font_tex, SDL_SCALEMODE_NEAREST);
-    }
+    nk_sdl_font_stash_end(menu->ctx);
     if (font != NULL) {
+        SDL_SetTextureScaleMode((SDL_Texture*)font->handle.texture.ptr, SDL_SCALEMODE_NEAREST);
         nk_style_set_font(menu->ctx, &font->handle);
     }
 }
@@ -257,7 +244,7 @@ SDL_GamepadButton SDL_Libretro_GetMenuHotkeyButton(const SDL_LibretroMenu* menu,
     if (menu == NULL || (int)hotkey < 0 || hotkey >= SDL_LIBRETRO_MENU_HOTKEY_COUNT || menu->hotkeys[hotkey].gamepad == NK_GAMEPAD_BUTTON_INVALID) {
         return SDL_GAMEPAD_BUTTON_INVALID;
     }
-    return nk_gamepad_sdl3_map_button((int)menu->hotkeys[hotkey].gamepad);
+    return SDL_Libretro_MenuSDLButtonFromNk((int)menu->hotkeys[hotkey].gamepad);
 }
 
 /**

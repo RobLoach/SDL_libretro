@@ -598,8 +598,8 @@ void* SDL_Libretro_GetMenuUserData(const SDL_LibretroMenu* menu);
 
 #ifndef SDL_LIBRETRO_NO_INI_IMPLEMENTATION
 #define SDL_INI_IMPLEMENTATION
-#include "SDL_ini.h"
 #endif
+#include "SDL_ini.h"
 
 #ifndef SDL_LIBRETRO_MAX_PATH
 /**

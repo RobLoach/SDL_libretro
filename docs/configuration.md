@@ -22,7 +22,7 @@ Use macros before `SDL_LIBRETRO_IMPLEMENTATION` to change how SDL_Libretro behav
 | `MENU_DEFAULT_STYLE` | The initial menu theme (default `SDL_LIBRETRO_MENU_STYLE_CATPPUCCIN_MOCHA` with themes, otherwise `SDL_LIBRETRO_MENU_STYLE_DARK`) |
 | `DISABLE_PHYSFS`, `DISABLE_MENU` | Turn PhysFS or the menu back off, even when enabled |
 | `DISABLE_VFS` | Don't provide the SDL-backed libretro VFS, e.g. when implementing your own (PhysFS requires it) |
-| `NO_INI_IMPLEMENTATION`, `PHYSFS_NO_SDL_PHYSFS_IMPLEMENTATION`, `MENU_NO_NK_IMPLEMENTATION` | Skip compiling the bundled SDL_ini, SDL_PhysFS or Nuklear implementations when they're already compiled elsewhere. With `ENABLE_MENU_THEMES`, include `nuklear_tinted.h` before `nuklear_console.h` there too, so the Theme setting is available |
+| `NO_INI_IMPLEMENTATION`, `PHYSFS_NO_SDL_PHYSFS_IMPLEMENTATION`, `MENU_NO_NK_IMPLEMENTATION` | Skip compiling the bundled SDL_ini, SDL_PhysFS or Nuklear implementations when they're already compiled elsewhere. See [Compiling SDL_ini or Nuklear Yourself](#compiling-sdl_ini-or-nuklear-yourself) |
 | `MENU_NUKLEAR_H`, `MENU_NUKLEAR_SDL3_RENDERER_H`, `MENU_NUKLEAR_GAMEPAD_H`, `MENU_NUKLEAR_CONSOLE_H`, `MENU_NUKLEAR_TINTED_H` | Include paths for the menu's Nuklear headers |
 
 Define `NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG` to Load Game with the menu's own file browser instead of the OS file dialog. Gamepads, and systems where the OS dialog can't open, use the file browser either way.
@@ -48,6 +48,58 @@ Any archive type the bundled PhysFS can mount is loaded this way, which is .zip 
 PhysFS is global, and runs from `SDL_Libretro_Create()` to `SDL_Libretro_Destroy()`, which call `SDL_Libretro_PhysFS_Init()` and `SDL_Libretro_PhysFS_Quit()`. An application that uses PhysFS itself shares it, and should be done with it before destroying the context.
 
 The target is only available when SDL_libretro is part of your build through FetchContent or `add_subdirectory()`, not from an installed package; see [Building](building.md#using-sdl_libretro-from-your-cmake-project). When not linking the target, define `SDL_LIBRETRO_ENABLE_PHYSFS` before including the implementation, and provide PhysFS and SDL_PhysFS yourself.
+
+## Compiling SDL_ini or Nuklear Yourself
+
+When your app already compiles SDL_ini, define `SDL_LIBRETRO_NO_INI_IMPLEMENTATION` before the SDL_libretro implementation. Exactly one `.c` file must then provide it:
+
+```c
+#include <SDL3/SDL.h>
+#define SDL_INI_IMPLEMENTATION
+#include "SDL_ini.h"
+```
+
+`SDL_LIBRETRO_MENU_NO_NK_IMPLEMENTATION` leaves out everything the menu is built on, not only Nuklear. Exactly one `.c` file must provide all of it, in this order. It has to be a different file from the one with `SDL_LIBRETRO_IMPLEMENTATION`, as `nuklear.h` can't be included again after its implementation:
+
+```c
+#include <SDL3/SDL.h>
+
+// These must match in every file that includes Nuklear.
+#define NK_INCLUDE_FIXED_TYPES
+#define NK_INCLUDE_STANDARD_VARARGS
+#define NK_INCLUDE_DEFAULT_ALLOCATOR
+#define NK_INCLUDE_STANDARD_IO
+#define NK_INCLUDE_FONT_BAKING
+#define NK_INCLUDE_DEFAULT_FONT
+#define NK_INCLUDE_COMMAND_USERDATA
+#define NK_INCLUDE_VERTEX_BUFFER_OUTPUT
+#define NK_BUTTON_TRIGGER_ON_RELEASE
+
+#define NK_IMPLEMENTATION
+#include "nuklear.h"
+#define NK_SDL3_RENDERER_IMPLEMENTATION
+#include "demo/sdl3_renderer/nuklear_sdl3_renderer.h"
+#define NK_GAMEPAD_IMPLEMENTATION
+#include "nuklear_gamepad.h"
+
+// Only with SDL_LIBRETRO_ENABLE_MENU_THEMES. Keep it before nuklear_console.h.
+#define NK_TINTED_IMPLEMENTATION
+#include "nuklear_tinted.h"
+#define TINTED_IMPLEMENTATION
+#define TINTED_base16_catppuccin_mocha
+#define TINTED_base16_catppuccin_latte
+#define TINTED_base16_catppuccin_frappe
+#define TINTED_base16_catppuccin_macchiato
+#define TINTED_base16_dracula
+#include "tinted.h"
+#define NK_CONSOLE_THEME_DEFAULT_LABEL "Dark"
+
+#define NK_CONSOLE_IMPLEMENTATION
+#include "nuklear_console.h"
+#include "nuklear_console_sdl.h"
+```
+
+Use the same versions of these headers as SDL_libretro's `vendor` directory. If you change other macros that affect their structs, such as `NK_GAMEPAD_MAX`, change them for every file. `NK_CONSOLE_FILE_NO_SDL_NATIVE_DIALOG` belongs in this file.
 
 ## Menu
 
