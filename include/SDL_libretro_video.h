@@ -239,6 +239,9 @@ SDL_Surface* SDL_Libretro_CreateSurface(const SDL_Libretro* lr) {
 /**
  * Saves a PNG screenshot of the current frame.
  *
+ * The frame is saved at its native size, turned upright by the core's rotation
+ * like SDL_Libretro_Render() shows it.
+ *
  * @param lr the libretro context.
  * @param path the destination file, or NULL for "screenshot.png".
  * @returns true when the file was written, false on failure.
@@ -250,6 +253,17 @@ bool SDL_Libretro_SaveScreenshot(const SDL_Libretro* lr, const char* path) {
     if (screenshot == NULL) {
         return false;
     }
+
+    if (lr->core.rotation != 0) {
+        // Clockwise, so negate the angle like SDL_Libretro_Render() does.
+        SDL_Surface* rotated = SDL_RotateSurface(screenshot, -(lr->core.rotation * 90.0f));
+        SDL_DestroySurface(screenshot);
+        if (rotated == NULL) {
+            return false;
+        }
+        screenshot = rotated;
+    }
+
     bool saved = SDL_SavePNG(screenshot, path != NULL ? path : "screenshot.png");
     SDL_DestroySurface(screenshot);
     return saved;

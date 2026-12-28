@@ -786,6 +786,7 @@ typedef struct SDL_LibretroCoreData {
     bool frameRun; /**< retro_run() has been called since the game loaded; states of RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE cores wait for it. */
     enum retro_savestate_context savestateContext;
     int rotation;
+    int defaultRotation; /**< The rotation the core set before any game was loaded, which each game starts from. */
 
     // Video
     SDL_Texture* texture;
