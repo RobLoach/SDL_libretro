@@ -45,6 +45,8 @@ SDL_Libretro_LoadGame(lr, "game.zip");
 
 Any archive type the bundled PhysFS can mount is loaded this way, which is .zip and .7z with the `SDL_LIBRETRO_PHYSFS` CMake option.
 
+With no core loaded, the core is picked by the content inside the archive. When no core supports that, one that lists the archive's own extension gets the archive as it is, which is how arcade romsets load. A romset holding files like `.bin` can still match a console core; keep it in a folder named after the arcade core's database, like `MAME` or `FBNeo - Arcade Games`, or load the arcade core first.
+
 PhysFS is global, and runs from `SDL_Libretro_Create()` to `SDL_Libretro_Destroy()`, which call `SDL_Libretro_PhysFS_Init()` and `SDL_Libretro_PhysFS_Quit()`. An application that uses PhysFS itself shares it, and should be done with it before destroying the context.
 
 The target is only available when SDL_libretro is part of your build through FetchContent or `add_subdirectory()`, not from an installed package; see [Building](building.md#using-sdl_libretro-from-your-cmake-project). When not linking the target, define `SDL_LIBRETRO_ENABLE_PHYSFS` before including the implementation, and provide PhysFS and SDL_PhysFS yourself.
