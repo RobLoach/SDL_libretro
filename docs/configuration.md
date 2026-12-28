@@ -145,4 +145,6 @@ SDL_RenderPresent(renderer);
 | Fullscreen | `F11` |
 | Mute, Reset, Quit | Unbound |
 
+Save State, Load State and Screenshot show their result as an on-screen message. Screenshots are saved as `<content name>-<YYYYMMDD>-<HHMMSS>.png` in the save directory.
+
 Disable Hotkeys (or `SDL_Libretro_SetMenuHotkeysEnabled(menu, false)`) passes every key through to the core, for cores that use them; only the Menu hotkey stays live.

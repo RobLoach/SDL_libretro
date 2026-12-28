@@ -385,6 +385,7 @@ struct SDL_LibretroMenu {
     nk_console* hotkeysKeyboardButton; /**< The Hot Keys > Keyboard submenu, disabled with the hotkeys. */
     nk_console* hotkeysGamepadButton; /**< The Hot Keys > Gamepad submenu, disabled with the hotkeys. */
     SDL_LibretroMenuHotkey heldHotkey; /**< The Fast Forward, Slow Motion or Rewind hotkey being held, or SDL_LIBRETRO_MENU_HOTKEY_COUNT. */
+    bool hotkeysPressed[SDL_LIBRETRO_MENU_HOTKEY_COUNT]; /**< Hotkeys whose press was handled as one, so their release is too. */
     float heldSpeed; /**< The speed from before the held hotkey, restored when it's let go. */
 
     // Disks, rebuilt when the menu opens.
@@ -1498,7 +1499,8 @@ void SDL_Libretro_ToggleMenu(SDL_LibretroMenu* menu) {
  * SDL_Libretro_HandleEvent().
  *
  * The Menu hotkey (F1 and the gamepad Guide button by default) flips the
- * menu open or closed, and is always consumed. While the menu is closed, the
+ * menu open or closed, and is consumed unless a Hot Keys prompt or text
+ * field is taking the key. While the menu is closed, the
  * other hotkeys (see SDL_LibretroMenuHotkey) run their actions and are
  * consumed too, unless they're disabled with
  * SDL_Libretro_SetMenuHotkeysEnabled() or Settings > Hot Keys > Disable
@@ -1549,13 +1551,22 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
 
     // Hotkeys. Both edges of a hotkey are consumed so the core never sees an
     // unmatched press. The Menu hotkey toggles on release, even with hotkeys
-    // disabled, except while a Hot Keys prompt is capturing it.
+    // disabled, except while a Hot Keys prompt or text field is taking it. A
+    // release only counts after a press that did, so letting go of a key that
+    // was just captured or typed doesn't run its hotkey.
     bool pressed = false;
     SDL_LibretroMenuHotkey hotkey = SDL_Libretro_MenuFindHotkey(menu, event, &pressed);
-    bool capturing = menu->open && nk_console_active_parent(menu->console)->type == NK_CONSOLE_INPUT;
     bool repeat = (event->type == SDL_EVENT_KEY_DOWN && event->key.repeat);
-    if (hotkey == SDL_LIBRETRO_MENU_HOTKEY_MENU && !capturing) {
-        if (!pressed) {
+    bool released = false;
+    if (hotkey != SDL_LIBRETRO_MENU_HOTKEY_COUNT && !pressed) {
+        released = menu->hotkeysPressed[hotkey];
+        menu->hotkeysPressed[hotkey] = false;
+    }
+    if (hotkey == SDL_LIBRETRO_MENU_HOTKEY_MENU && !SDL_Libretro_MenuTakesKey(menu, event)) {
+        if (pressed && !repeat) {
+            menu->hotkeysPressed[hotkey] = true;
+        }
+        else if (released) {
             SDL_Libretro_ToggleMenu(menu);
         }
         return true;
@@ -1565,8 +1576,12 @@ bool SDL_Libretro_HandleMenuEvent(SDL_LibretroMenu* menu, const SDL_Event* event
         if (hotkey == SDL_LIBRETRO_MENU_HOTKEY_COUNT || menu->hotkeysDisabled) {
             return false;
         }
-        if (!repeat) {
-            SDL_Libretro_MenuRunHotkey(menu, hotkey, pressed);
+        if (pressed && !repeat) {
+            menu->hotkeysPressed[hotkey] = true;
+            SDL_Libretro_MenuRunHotkey(menu, hotkey, true);
+        }
+        else if (released) {
+            SDL_Libretro_MenuRunHotkey(menu, hotkey, false);
         }
         return true;
     }

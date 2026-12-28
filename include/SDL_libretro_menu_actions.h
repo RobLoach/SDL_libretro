@@ -190,12 +190,49 @@ void SDL_Libretro_MenuLoadGame(SDL_LibretroMenu* menu, const char* path) {
 
 /**
  * @internal
+ * Save the content's state file, for the menu entry and the hotkey.
+ */
+static bool SDL_Libretro_MenuSaveStateFile(SDL_Libretro* lr) {
+    char path[SDL_LIBRETRO_MAX_PATH];
+    return SDL_Libretro_GetSavePath(lr, ".state", path, sizeof(path)) > 0 && SDL_Libretro_SaveState(lr, path);
+}
+
+/**
+ * @internal
+ * Load the content's state file, for the menu entry and the hotkey.
+ */
+static bool SDL_Libretro_MenuLoadStateFile(SDL_Libretro* lr) {
+    char path[SDL_LIBRETRO_MAX_PATH];
+    return SDL_Libretro_GetSaveLoadPath(lr, ".state", path, sizeof(path)) > 0 && SDL_Libretro_LoadState(lr, path);
+}
+
+/**
+ * @internal
+ * Save a screenshot next to the content's saves, for the menu entry and the
+ * hotkey, named by local time so it doesn't replace the last one. Without
+ * content it's "screenshot.png".
+ */
+static bool SDL_Libretro_MenuSaveScreenshot(const SDL_Libretro* lr) {
+    char path[SDL_LIBRETRO_MAX_PATH];
+    char suffix[64];
+    SDL_Time now = 0;
+    SDL_DateTime date;
+    SDL_zero(date);
+    if (SDL_GetCurrentTime(&now)) {
+        SDL_TimeToDateTime(now, &date, true);
+    }
+    SDL_snprintf(suffix, sizeof(suffix), "-%04d%02d%02d-%02d%02d%02d.png",
+        date.year, date.month, date.day, date.hour, date.minute, date.second);
+    bool named = SDL_Libretro_GetSavePath(lr, suffix, path, sizeof(path)) > 0;
+    return SDL_Libretro_SaveScreenshot(lr, named ? path : NULL);
+}
+
+/**
+ * @internal
  */
 static void SDL_Libretro_MenuSaveStateClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
-    char savePath[SDL_LIBRETRO_MAX_PATH];
-    if (SDL_Libretro_GetSavePath(menu->lr, ".state", savePath, sizeof(savePath)) > 0 &&
-        SDL_Libretro_SaveState(menu->lr, savePath)) {
+    if (SDL_Libretro_MenuSaveStateFile(menu->lr)) {
         nk_console_show_message(menu->console, "State saved");
     }
     else {
@@ -208,9 +245,7 @@ static void SDL_Libretro_MenuSaveStateClicked(SDL_LibretroMenu* menu, void* user
  */
 static void SDL_Libretro_MenuLoadStateClicked(SDL_LibretroMenu* menu, void* userdata) {
     (void)userdata;
-    char savePath[SDL_LIBRETRO_MAX_PATH];
-    if (SDL_Libretro_GetSaveLoadPath(menu->lr, ".state", savePath, sizeof(savePath)) > 0 &&
-        SDL_Libretro_LoadState(menu->lr, savePath)) {
+    if (SDL_Libretro_MenuLoadStateFile(menu->lr)) {
         SDL_Libretro_SetMenuOpen(menu, false);
     }
     else {
@@ -227,7 +262,8 @@ static void SDL_Libretro_MenuLoadStateClicked(SDL_LibretroMenu* menu, void* user
  *
  * @param menu the menu the callback fired for. NULL is ignored.
  * @param userdata the destination path as a const char*, or NULL for
- *                 "screenshot.png".
+ *                 "<content name>-<YYYYMMDD>-<HHMMSS>.png" in the save
+ *                 directory.
  *
  * @see SDL_Libretro_AddMenuButton()
  */
@@ -235,7 +271,8 @@ void SDL_Libretro_MenuScreenshotClicked(SDL_LibretroMenu* menu, void* userdata) 
     if (menu == NULL) {
         return;
     }
-    if (SDL_Libretro_SaveScreenshot(menu->lr, (const char*)userdata)) {
+    const char* path = (const char*)userdata;
+    if (path != NULL ? SDL_Libretro_SaveScreenshot(menu->lr, path) : SDL_Libretro_MenuSaveScreenshot(menu->lr)) {
         nk_console_show_message(menu->console, "Screenshot saved");
     }
     else {
