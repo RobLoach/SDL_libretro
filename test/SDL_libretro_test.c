@@ -2082,6 +2082,7 @@ static int SDLCALL test_LoadCore(void *arg) {
     // The LoadCore content-name default makes GetSavePath usable before a game loads.
     char buf[256];
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", buf, sizeof(buf)) > 0, "GetSavePath uses core name before a game loads");
+    SDLTest_AssertCheck(SDL_strstr(buf, "/test_core/test_core.srm") != NULL, "It's in the core's folder, got '%s'", buf);
 
     // The argument may point into the loaded core's own state, which the
     // unload inside LoadCore clears.
@@ -2089,6 +2090,7 @@ static int SDLCALL test_LoadCore(void *arg) {
     SDLTest_AssertCheck(SDL_strcmp(lr->core.corePath, TEST_CORE_PATH) == 0, "The reloaded core keeps its path, got '%s'", lr->core.corePath);
 
     SDL_Libretro_Destroy(lr);
+    SDL_RemovePath("/tmp/sdl_libretro_test_saves/test_core");
     SDL_RemovePath("/tmp/sdl_libretro_test_saves");
     SDL_RemovePath("/tmp/sdl_libretro_test_system");
     return TEST_COMPLETED;
@@ -2915,7 +2917,7 @@ static int SDLCALL test_LoadGameIOFullpath(void *arg) {
         "Content dir from the original path, got '%s'", lr->core.contentDir);
     char srmPath[1024], expectedSrm[1024];
     SDL_Libretro_GetSavePath(lr, ".srm", srmPath, sizeof(srmPath));
-    SDL_snprintf(expectedSrm, sizeof(expectedSrm), "%s/test_io_content.srm", saveDir ? saveDir : ".");
+    SDL_snprintf(expectedSrm, sizeof(expectedSrm), "%s/test_core/test_io_content.srm", saveDir ? saveDir : ".");
     SDLTest_AssertCheck(SDL_strcmp(srmPath, expectedSrm) == 0, "Save path is '%s', got '%s'", expectedSrm, srmPath);
 
     // The core received a path (no data buffer) and read it back through the VFS.
@@ -3845,7 +3847,7 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
 #else
     char saveDir[1024], srmPath[1024];
     SDL_snprintf(saveDir, sizeof(saveDir), "%ssram_autosave_test", SDL_GetBasePath());
-    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", saveDir);
+    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_core/test_content.srm", saveDir);
     SDL_RemovePath(srmPath);
 
     SDL_Libretro* lr = SDL_Libretro_Create();
@@ -3921,7 +3923,7 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
     // left from then still loads, and is saved under the archive's name.
     char legacyPath[1024], archivePath[1024];
     SDL_snprintf(legacyPath, sizeof(legacyPath), "%s/game.srm", saveDir);
-    SDL_snprintf(archivePath, sizeof(archivePath), "%s/test_fullpath.srm", saveDir);
+    SDL_snprintf(archivePath, sizeof(archivePath), "%s/test_core/test_fullpath.srm", saveDir);
     SDL_RemovePath(archivePath);
     SDL_SaveFile(legacyPath, "OLD!", 4);
     SDLTest_AssertCheck(SDL_Libretro_PhysFS_LoadGame(lr, TEST_FULLPATH_ZIP_PATH) == true, "PhysFS_LoadGame succeeds");
@@ -3965,6 +3967,8 @@ static int SDLCALL test_SRAMAutoSave(void *arg) {
 
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath(srmPath);
+    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_core", saveDir);
+    SDL_RemovePath(srmPath);
     SDL_RemovePath(saveDir);
     return TEST_COMPLETED;
 #endif
@@ -3977,11 +3981,12 @@ static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    char saveDir[1024], srmPath[1024], bakPath[1024];
+    char saveDir[1024], coreDir[1024], srmPath[1024], bakPath[1024];
     SDL_snprintf(saveDir, sizeof(saveDir), "%ssram_backup_test", SDL_GetBasePath());
-    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", saveDir);
+    SDL_snprintf(coreDir, sizeof(coreDir), "%s/test_core", saveDir);
+    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", coreDir);
     SDL_snprintf(bakPath, sizeof(bakPath), "%s.bak", srmPath);
-    SDL_CreateDirectory(saveDir);
+    SDL_CreateDirectory(coreDir);
     SDL_RemovePath(srmPath);
     SDL_RemovePath(bakPath);
 
@@ -4084,6 +4089,7 @@ static int SDLCALL test_SRAMAutoSaveBackup(void *arg) {
     }
     SDL_RemovePath(bakPath);
     SDL_RemovePath(srmPath);
+    SDL_RemovePath(coreDir);
     SDL_RemovePath(saveDir);
     return TEST_COMPLETED;
 #endif
@@ -4116,12 +4122,13 @@ static int SDLCALL test_SRAMAutoSaveRTC(void *arg) {
     SDLTest_AssertCheck(false, "TEST_CORE_PATH or TEST_CONTENT_PATH not defined");
     return TEST_COMPLETED;
 #else
-    char saveDir[1024], srmPath[1024], rtcPath[1024], bakPath[1024];
+    char saveDir[1024], coreDir[1024], srmPath[1024], rtcPath[1024], bakPath[1024];
     SDL_snprintf(saveDir, sizeof(saveDir), "%ssram_rtc_test", SDL_GetBasePath());
-    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", saveDir);
-    SDL_snprintf(rtcPath, sizeof(rtcPath), "%s/test_content.rtc", saveDir);
+    SDL_snprintf(coreDir, sizeof(coreDir), "%s/test_core", saveDir);
+    SDL_snprintf(srmPath, sizeof(srmPath), "%s/test_content.srm", coreDir);
+    SDL_snprintf(rtcPath, sizeof(rtcPath), "%s/test_content.rtc", coreDir);
     SDL_snprintf(bakPath, sizeof(bakPath), "%s.bak", srmPath);
-    SDL_CreateDirectory(saveDir);
+    SDL_CreateDirectory(coreDir);
     SDL_RemovePath(srmPath);
     SDL_RemovePath(rtcPath);
     SDL_RemovePath(bakPath);
@@ -4206,6 +4213,7 @@ static int SDLCALL test_SRAMAutoSaveRTC(void *arg) {
     SDL_Libretro_Destroy(lr);
     SDL_RemovePath(srmPath);
     SDL_RemovePath(rtcPath);
+    SDL_RemovePath(coreDir);
     SDL_RemovePath(saveDir);
     return TEST_COMPLETED;
 #endif
@@ -4451,7 +4459,59 @@ static int SDLCALL test_SavePath(void *arg) {
     SDL_ClearError();
     SDLTest_AssertCheck(SDL_Libretro_GetSavePath(lr, ".srm", small, sizeof(small)) == 0 && small[0] == '\0', "GetSavePath fails when truncated");
     SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "GetSavePath truncation sets an error");
-    SDL_RemovePath("test_saves"); // created by SetSaveDirectory above
+
+    // Another core running content of the same name gets its own folder, named
+    // so that it works on every platform and stays in the save directory.
+    static const char* const folders[][2] = {
+        { "Genesis Plus GX", "test_saves/Genesis Plus GX" },
+        { "a/b\\c:d", "test_saves/a_b_c_d" },
+        { "..", "test_saves/__" },
+        { "", "test_saves" },
+    };
+    for (size_t i = 0; i < SDL_arraysize(folders); i++) {
+        char expected[256];
+        SDL_strlcpy(lr->core.libraryName, folders[i][0], sizeof(lr->core.libraryName));
+        SDL_snprintf(expected, sizeof(expected), "%s/test_content.srm", folders[i][1]);
+        SDL_Libretro_GetSavePath(lr, ".srm", path, sizeof(path));
+        SDLTest_AssertCheck(SDL_strcmp(path, expected) == 0, "Save path for core '%s' is '%s', got '%s'", folders[i][0], expected, path);
+        SDLTest_AssertCheck(SDL_GetPathInfo(folders[i][1], NULL), "Its folder exists");
+        if (folders[i][0][0] != '\0') SDL_RemovePath(folders[i][1]);
+    }
+    SDL_strlcpy(lr->core.libraryName, "test_core", sizeof(lr->core.libraryName));
+
+    // Without a save directory, the core's folder is in the working directory.
+    SDL_Libretro_SetSaveDirectory(lr, "");
+    SDL_Libretro_GetSavePath(lr, ".srm", path, sizeof(path));
+    SDLTest_AssertCheck(SDL_strcmp(path, "test_core/test_content.srm") == 0, "Save path without a save directory, got '%s'", path);
+    SDL_RemovePath("test_core");
+    SDL_Libretro_SetSaveDirectory(lr, "test_saves");
+
+    // A save from before the core folders still loads. The next one goes in the
+    // core's folder, leaving the old file as it was, and is preferred from then on.
+    const char* flatPath = "test_saves/test_content.srm";
+    const char* corePath = "test_saves/test_core/test_content.srm";
+    SDL_Libretro_SetSRAMAutoSave(lr, true);
+    SDL_Libretro_UnloadGame(lr);
+    SDL_RemovePath(corePath);
+    SDLTest_AssertCheck(SDL_SaveFile(flatPath, "FLAT", 4), "Wrote a save directly in the save directory");
+    SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
+    size_t size = 0;
+    unsigned char* sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "FLAT", 4) == 0, "The older save is loaded");
+    if (sram && size >= 4) SDL_memcpy(sram, "CORE", 4);
+    SDL_Libretro_UnloadGame(lr);
+    size_t fileSize = 0;
+    char* file = (char*)SDL_LoadFile(flatPath, &fileSize);
+    SDLTest_AssertCheck(file && fileSize == 4 && SDL_memcmp(file, "FLAT", 4) == 0, "The older save is left as it was");
+    SDL_free(file);
+    SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH);
+    sram = (unsigned char*)SDL_Libretro_GetMemoryData(lr, RETRO_MEMORY_SAVE_RAM, &size);
+    SDLTest_AssertCheck(sram && size >= 4 && SDL_memcmp(sram, "CORE", 4) == 0, "The save in the core's folder is preferred");
+    SDL_Libretro_SetSRAMAutoSave(lr, false);
+    SDL_RemovePath(flatPath);
+    SDL_RemovePath(corePath);
+    SDL_RemovePath("test_saves/test_core");
+    SDL_RemovePath("test_saves");
 
     // LoadGame again should unload the existing game and reload cleanly.
     SDLTest_AssertCheck(SDL_Libretro_LoadGame(lr, TEST_CONTENT_PATH) == true, "LoadGame again succeeds (reloads over existing game)");
