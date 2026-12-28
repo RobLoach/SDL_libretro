@@ -80,6 +80,33 @@ static void SDL_Libretro_MenuKeyBindChanged(nk_console* widget, void* user_data)
 
 /**
  * @internal
+ * The SDL button nuklear_gamepad reads for the given nk_gamepad button, or
+ * SDL_GAMEPAD_BUTTON_INVALID when there is none. Its own version of this is
+ * private to its implementation, which may be compiled elsewhere.
+ */
+static SDL_GamepadButton SDL_Libretro_MenuSDLButtonFromNk(int button) {
+    switch (button) {
+        case NK_GAMEPAD_BUTTON_UP: return SDL_GAMEPAD_BUTTON_DPAD_UP;
+        case NK_GAMEPAD_BUTTON_DOWN: return SDL_GAMEPAD_BUTTON_DPAD_DOWN;
+        case NK_GAMEPAD_BUTTON_LEFT: return SDL_GAMEPAD_BUTTON_DPAD_LEFT;
+        case NK_GAMEPAD_BUTTON_RIGHT: return SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+        case NK_GAMEPAD_BUTTON_A: return SDL_GAMEPAD_BUTTON_SOUTH;
+        case NK_GAMEPAD_BUTTON_B: return SDL_GAMEPAD_BUTTON_EAST;
+        case NK_GAMEPAD_BUTTON_X: return SDL_GAMEPAD_BUTTON_WEST;
+        case NK_GAMEPAD_BUTTON_Y: return SDL_GAMEPAD_BUTTON_NORTH;
+        case NK_GAMEPAD_BUTTON_LB: return SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;
+        case NK_GAMEPAD_BUTTON_RB: return SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+        case NK_GAMEPAD_BUTTON_BACK: return SDL_GAMEPAD_BUTTON_BACK;
+        case NK_GAMEPAD_BUTTON_START: return SDL_GAMEPAD_BUTTON_START;
+        case NK_GAMEPAD_BUTTON_GUIDE: return SDL_GAMEPAD_BUTTON_GUIDE;
+        case NK_GAMEPAD_BUTTON_L3: return SDL_GAMEPAD_BUTTON_LEFT_STICK;
+        case NK_GAMEPAD_BUTTON_R3: return SDL_GAMEPAD_BUTTON_RIGHT_STICK;
+        default: return SDL_GAMEPAD_BUTTON_INVALID;
+    }
+}
+
+/**
+ * @internal
  * The nk_gamepad button whose SDL equivalent is the given button, for
  * showing the current binding in a capture widget. NK_GAMEPAD_BUTTON_INVALID
  * when nk_gamepad has no equivalent (e.g. the trigger paddle defaults).
@@ -90,7 +117,7 @@ static enum nk_gamepad_button SDL_Libretro_MenuNkButtonFromSDL(SDL_GamepadButton
         return NK_GAMEPAD_BUTTON_INVALID;
     }
     for (int i = NK_GAMEPAD_BUTTON_FIRST; i <= NK_GAMEPAD_BUTTON_R3; i++) {
-        if (nk_gamepad_sdl3_map_button(i) == button) {
+        if (SDL_Libretro_MenuSDLButtonFromNk(i) == button) {
             return (enum nk_gamepad_button)i;
         }
     }
@@ -122,7 +149,7 @@ static void SDL_Libretro_MenuPadBindChanged(nk_console* widget, void* user_data)
     (void)widget;
     SDL_LibretroMenuPadBind* bind = (SDL_LibretroMenuPadBind*)user_data;
     SDL_LibretroMenu* menu = bind->menu;
-    SDL_GamepadButton button = nk_gamepad_sdl3_map_button((int)bind->captured);
+    SDL_GamepadButton button = SDL_Libretro_MenuSDLButtonFromNk((int)bind->captured);
     if (button == SDL_GAMEPAD_BUTTON_INVALID) {
         bind->captured = SDL_Libretro_MenuNkButtonFromSDL(menu->lr->gamepadButtons[bind->port][bind->button]);
         return;
@@ -381,7 +408,7 @@ static void SDL_Libretro_MenuHotkeyKeyChanged(nk_console* widget, void* user_dat
 static void SDL_Libretro_MenuHotkeyButtonChanged(nk_console* widget, void* user_data) {
     (void)widget;
     SDL_LibretroMenuHotkeyBind* bind = (SDL_LibretroMenuHotkeyBind*)user_data;
-    if (bind->captured != NK_GAMEPAD_BUTTON_INVALID && nk_gamepad_sdl3_map_button((int)bind->captured) == SDL_GAMEPAD_BUTTON_INVALID) {
+    if (bind->captured != NK_GAMEPAD_BUTTON_INVALID && SDL_Libretro_MenuSDLButtonFromNk((int)bind->captured) == SDL_GAMEPAD_BUTTON_INVALID) {
         SDL_Libretro_MenuSyncHotkeyBinds(bind->menu);
         return;
     }
@@ -443,7 +470,7 @@ static SDL_LibretroMenuHotkey SDL_Libretro_MenuFindHotkey(const SDL_LibretroMenu
         *pressed = event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         for (int i = 0; i < SDL_LIBRETRO_MENU_HOTKEY_COUNT; i++) {
             enum nk_gamepad_button button = menu->hotkeys[i].gamepad;
-            if (button != NK_GAMEPAD_BUTTON_INVALID && nk_gamepad_sdl3_map_button((int)button) == (SDL_GamepadButton)event->gbutton.button) {
+            if (button != NK_GAMEPAD_BUTTON_INVALID && SDL_Libretro_MenuSDLButtonFromNk((int)button) == (SDL_GamepadButton)event->gbutton.button) {
                 return (SDL_LibretroMenuHotkey)i;
             }
         }
@@ -630,7 +657,7 @@ static void SDL_Libretro_MenuSaveHotkeys(SDL_LibretroMenu* menu) {
         SDL_snprintf(name, sizeof(name), "hotkey_%s", SDL_Libretro_MenuHotkeyInfo[i].id);
         INI_SetString(ini, NULL, name, bind->key != SDLK_UNKNOWN ? SDL_GetKeyName(bind->key) : "");
         SDL_snprintf(name, sizeof(name), "hotkey_%s_gamepad", SDL_Libretro_MenuHotkeyInfo[i].id);
-        const char* button = bind->gamepad != NK_GAMEPAD_BUTTON_INVALID ? SDL_GetGamepadStringForButton(nk_gamepad_sdl3_map_button((int)bind->gamepad)) : NULL;
+        const char* button = bind->gamepad != NK_GAMEPAD_BUTTON_INVALID ? SDL_GetGamepadStringForButton(SDL_Libretro_MenuSDLButtonFromNk((int)bind->gamepad)) : NULL;
         INI_SetString(ini, NULL, name, button != NULL ? button : "");
     }
 }

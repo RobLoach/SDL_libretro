@@ -13,6 +13,19 @@ target_link_libraries(SDL_libretro_include_test PRIVATE SDL_libretro)
 add_test(NAME SDL_libretro_include_test COMMAND SDL_libretro_include_test)
 set_tests_properties(SDL_libretro_include_test PROPERTIES FIXTURES_REQUIRED SDL_libretro_built)
 
+# Compile check: the same, with SDL_ini and Nuklear compiled in another file.
+add_executable(SDL_libretro_no_impl_test SDL_libretro_include_test.c SDL_libretro_no_impl_test.c)
+target_link_libraries(SDL_libretro_no_impl_test PRIVATE SDL_libretro)
+target_compile_definitions(SDL_libretro_no_impl_test PRIVATE
+    SDL_LIBRETRO_NO_INI_IMPLEMENTATION
+    SDL_LIBRETRO_MENU_NO_NK_IMPLEMENTATION
+    SDL_LIBRETRO_ENABLE_MENU_THEMES)
+if(SDL_LIBRETRO_MENU)
+    target_link_libraries(SDL_libretro_no_impl_test PRIVATE SDL_libretro_menu)
+endif()
+add_test(NAME SDL_libretro_no_impl_test COMMAND SDL_libretro_no_impl_test)
+set_tests_properties(SDL_libretro_no_impl_test PROPERTIES FIXTURES_REQUIRED SDL_libretro_built)
+
 # The tests use SDL's test framework, which an installed SDL3 may not ship.
 if(NOT TARGET SDL3::SDL3_test)
     message(WARNING "SDL3::SDL3_test was not found, so the SDL_libretro tests "

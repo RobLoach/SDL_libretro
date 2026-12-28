@@ -77,6 +77,10 @@
 #define SDL_LIBRETRO_MENU_NUKLEAR_GAMEPAD_H "nuklear_gamepad.h"
 #endif
 #include SDL_LIBRETRO_MENU_NUKLEAR_GAMEPAD_H
+#ifdef SDL_LIBRETRO_MENU_NO_NK_IMPLEMENTATION
+// nuklear_gamepad.h only includes its SDL3 backend with the implementation.
+#include "nuklear_gamepad_sdl3.h"
+#endif
 
 // The theme colors come from nuklear_tinted, compiling in only the tinted-c
 // schemes the menu offers. It comes before nuklear_console, which then adds
@@ -115,6 +119,14 @@
 #endif
 #include SDL_LIBRETRO_MENU_NUKLEAR_CONSOLE_H
 #include "nuklear_console_sdl.h"
+#ifdef SDL_LIBRETRO_MENU_NO_NK_IMPLEMENTATION
+// nuklear_console.h only includes c-vector, for cvector_size(), with the
+// implementation.
+#ifndef CVECTOR_H
+#define CVECTOR_H "vendor/c-vector/cvector.h"
+#endif
+#include CVECTOR_H
+#endif
 
 #ifndef SDL_LIBRETRO_MENU_TOGGLE_KEY
 /**
