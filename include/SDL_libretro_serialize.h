@@ -601,7 +601,7 @@ bool SDL_Libretro_LoadMemory(SDL_Libretro* lr, unsigned memoryType, const char* 
 /**
  * Load and save the core's battery-backed save RAM along with the game.
  *
- * When enabled, SRAM is loaded from "<save directory>/<content name>.srm"
+ * When enabled, SRAM is loaded from "<save directory>/<core name>/<content name>.srm"
  * (see SDL_Libretro_GetSavePath()) once a game loads, before it first runs,
  * and written back there before the game unloads: from
  * SDL_Libretro_UnloadGame(), loading other content, unloading the core, or
@@ -696,19 +696,27 @@ static void SDL_Libretro_MarkSRAMSaved(SDL_Libretro* lr) {
  * @internal
  * SDL_Libretro_GetSavePath() for a save file that's about to be read.
  *
- * Content out of an archive used to be named after the file inside it. When
- * there's no save under the archive's name but one under the inner file's,
- * that older path is returned, so saves made before the rename still load.
+ * Saves used to sit directly in the save directory, and before that, content
+ * out of an archive was named after the file inside it. When there's no save
+ * at the current path but one at an older path, that one is returned, so
+ * existing saves still load. New saves go to the current path, and the older
+ * file is left as it is.
  */
 static size_t SDL_Libretro_GetSaveLoadPath(const SDL_Libretro* lr, const char* extension, char* dst, size_t dstSize) {
     size_t length = SDL_Libretro_GetSavePath(lr, extension, dst, dstSize);
     char name[SDL_LIBRETRO_MAX_PATH];
     char legacy[SDL_LIBRETRO_MAX_PATH];
-    if (length == 0 || SDL_GetPathInfo(dst, NULL) || SDL_Libretro_GetFileName(name, sizeof(name), lr->core.contentPath, false) == 0) {
+    if (length == 0 || SDL_GetPathInfo(dst, NULL)) {
         return length;
     }
-    SDL_snprintf(legacy, sizeof(legacy), "%s%s%s%s", lr->saveDirectory, lr->saveDirectory[0] != '\0' ? "/" : "", name, extension);
-    return SDL_GetPathInfo(legacy, NULL) ? SDL_strlcpy(dst, legacy, dstSize) : length;
+    SDL_Libretro_GetFileName(name, sizeof(name), lr->core.contentPath, false);
+    const char* names[] = { lr->core.contentName, name };
+    for (size_t i = 0; i < SDL_arraysize(names); i++) {
+        if (names[i][0] == '\0') continue; // No content.
+        SDL_snprintf(legacy, sizeof(legacy), "%s%s%s%s", lr->saveDirectory, lr->saveDirectory[0] != '\0' ? "/" : "", names[i], extension);
+        if (SDL_GetPathInfo(legacy, NULL)) return SDL_strlcpy(dst, legacy, dstSize);
+    }
+    return length;
 }
 
 /**

@@ -16,3 +16,5 @@ With only a game, the app loads it with the first core in the `cores` directory 
 ## Paths
 
 The example app looks for cores in the `cores` directory next to its executable, so it finds them however it's launched. Saves, system files (BIOS) and `SDL_libretro.cfg` go in the app's pref path (`SDL_GetPrefPath()`, e.g. `~/.local/share/SDL_libretro/SDL_libretro/` on Linux); `SDL_libretro.cfg` can point any of these directories elsewhere.
+
+SRAM and save states go in `saves/<core name>/`, named after the game. Ones an older version left directly in `saves/` still load, but new saves go in the core's folder.

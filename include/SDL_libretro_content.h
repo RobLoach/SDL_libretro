@@ -95,7 +95,9 @@ static bool SDL_Libretro_FolderInList(const char* path, const char* pipeList) {
  *
  * The content name defaults to the core's name once a core is loaded, so this also works before a game is loaded and for cores running without content.
  *
- * Produces "<saveDirectory>/<contentName><extension>" (or just "<contentName><extension>" when no save directory is set). Handy for deriving SRAM (".srm"), RTC (".rtc"), or save-state (".state") file names without hardcoding them.
+ * Produces "<saveDirectory>/<coreName>/<contentName><extension>" (or just "<coreName>/<contentName><extension>" when no save directory is set), and creates the folder if needed. Handy for deriving SRAM (".srm"), RTC (".rtc"), or save-state (".state") file names without hardcoding them.
+ *
+ * Each core gets its own folder, so games for different systems that share a name, like "Aladdin.sfc" and "Aladdin.md", don't overwrite each other's saves. It's named after SDL_Libretro_GetCoreName(), with characters that can't be in a folder name replaced by "_".
  *
  * The content name is the content file's base name; for content loaded out of an archive it's the archive's, so each archive keeps its own saves.
  *
@@ -114,19 +116,37 @@ size_t SDL_Libretro_GetSavePath(const SDL_Libretro* lr, const char* extension, c
         extension = "";
     }
 
-    int len;
-    if (lr->saveDirectory[0] != '\0') {
-        len = SDL_snprintf(dst, dstSize, "%s/%s%s", lr->saveDirectory, lr->core.contentName, extension);
+    // The library name is the same on every platform, unlike the core's file name.
+    char folder[sizeof(lr->core.libraryName)];
+    size_t folderLen = SDL_strlcpy(folder, lr->core.libraryName, sizeof(folder));
+    for (char* c = folder; *c; c++) {
+        if ((unsigned char)*c < ' ' || SDL_strchr("/\\:*?\"<>|", *c)) *c = '_';
     }
-    else {
-        len = SDL_snprintf(dst, dstSize, "%s%s", lr->core.contentName, extension);
+    // Windows drops trailing dots and spaces, and ".." would leave the save directory.
+    while (folderLen > 0 && (folder[folderLen - 1] == '.' || folder[folderLen - 1] == ' ')) {
+        folder[--folderLen] = '_';
     }
+
+    int len = SDL_snprintf(dst, dstSize, "%s%s%s%s%s%s",
+        lr->saveDirectory, lr->saveDirectory[0] != '\0' ? "/" : "",
+        folder, folder[0] != '\0' ? "/" : "",
+        lr->core.contentName, extension);
 
     // A truncated path would name the wrong file, so fail instead.
     if (len < 0 || (size_t)len >= dstSize) {
         dst[0] = '\0';
         SDL_SetError("[SDL_Libretro] Save path is too long");
         return 0;
+    }
+
+    // Create the folder here, so the path can be written to however the caller
+    // does it. If that fails, writing the file reports it.
+    char* base = (char*)SDL_Libretro_GetBaseName(dst);
+    if (base > dst) {
+        char separator = base[-1];
+        base[-1] = '\0';
+        SDL_CreateDirectory(dst);
+        base[-1] = separator;
     }
 
     return (size_t)len;
