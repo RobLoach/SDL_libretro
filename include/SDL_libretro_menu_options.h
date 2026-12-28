@@ -51,16 +51,16 @@ static bool SDL_Libretro_MenuOptionIsBoolean(const SDL_LibretroOption* option) {
 /**
  * @internal
  * Marks the Core Options submenu for a rebuild when the change flipped any
- * option visibility, consuming the dirty flag our own write raised, and
- * flags the config for saving.
+ * option visibility, and flags the config for saving. The write is the
+ * menu's own, so its revision is taken as seen rather than as an outside
+ * change; SDL_Libretro_AreOptionsDirty() is left for the application.
  */
 static void SDL_Libretro_MenuOptionWritten(SDL_LibretroMenu* menu) {
     menu->settingsDirty = true;
-    SDL_Libretro_AreOptionsDirty(menu->lr);
     if (SDL_Libretro_UpdateOptionVisibility(menu->lr)) {
-        SDL_Libretro_AreOptionsDirty(menu->lr);
         menu->optionsStale = true;
     }
+    menu->seenOptionsRevision = menu->lr->optionsRevision;
 }
 
 /**
