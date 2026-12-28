@@ -6904,11 +6904,12 @@ static int SDLCALL test_Menu(void *arg) {
         SDLTest_AssertCheck(SDL_Libretro_IsMenuOpen(menu) == true, "Menu stays open across frames");
 
         // The Save State, Load State and Screenshot hotkeys show their result,
-        // failing here until the save directory exists.
+        // failing here while a file is in the save directory's place.
         const char* hotkeyDir = "/tmp/sdl_libretro_test_hotkeys";
         char oldSaveDir[SDL_LIBRETRO_MAX_PATH];
         SDL_strlcpy(oldSaveDir, lr->saveDirectory, sizeof(oldSaveDir));
         SDL_Libretro_SetSaveDirectory(lr, hotkeyDir);
+        SDL_SaveFile(hotkeyDir, "", 0);
         SDL_Libretro_SetMenuOpen(menu, false);
         const struct {
             SDL_Keycode key;
@@ -6920,6 +6921,7 @@ static int SDLCALL test_Menu(void *arg) {
         };
         for (int pass = 0; pass < 2; pass++) {
             if (pass == 1) {
+                SDL_RemovePath(hotkeyDir);
                 SDL_CreateDirectory(hotkeyDir);
             }
             for (size_t i = 0; i < SDL_arraysize(hotkeyResults); i++) {
@@ -6932,13 +6934,13 @@ static int SDLCALL test_Menu(void *arg) {
         }
         SDL_Libretro_SetMessage(lr, "", 0.0);
         char shotPattern[SDL_LIBRETRO_MAX_PATH];
-        SDL_snprintf(shotPattern, sizeof(shotPattern), "%s-*-*.png", lr->core.contentName);
+        SDL_Libretro_GetSavePath(lr, "-*-*.png", shotPattern, sizeof(shotPattern));
         int hotkeyFileCount = 0;
-        char** hotkeyFiles = SDL_GlobDirectory(hotkeyDir, shotPattern, 0, &hotkeyFileCount);
+        char** hotkeyFiles = SDL_GlobDirectory(hotkeyDir, shotPattern + SDL_strlen(hotkeyDir) + 1, 0, &hotkeyFileCount);
         SDLTest_AssertCheck(hotkeyFileCount == 1, "The screenshot is named after the content and time, got %d", hotkeyFileCount);
         SDL_free(hotkeyFiles);
         hotkeyFiles = SDL_GlobDirectory(hotkeyDir, NULL, 0, &hotkeyFileCount);
-        for (int i = 0; i < hotkeyFileCount; i++) {
+        for (int i = hotkeyFileCount - 1; i >= 0; i--) {
             char hotkeyFile[SDL_LIBRETRO_MAX_PATH];
             SDL_snprintf(hotkeyFile, sizeof(hotkeyFile), "%s/%s", hotkeyDir, hotkeyFiles[i]);
             SDL_RemovePath(hotkeyFile);
